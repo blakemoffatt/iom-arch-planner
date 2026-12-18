@@ -607,10 +607,10 @@ function planTab() {
   const key = planKey(a, b);
   const p = planState.result;
   const fresh = p && planState.key === key;
-  const busy = planState.running === key;
   const canRun = a.banked_seconds > 0;
   // First visit (or nothing to show yet): plan straight away. After that, plan on request.
   if (canRun && !p && !planState.running && !planState.error) runPlan(key, a, b);
+  const busy = planState.running === key;
 
   const inputs = h('section', { class: 'card' },
     h('div', { class: 'grid2' },

@@ -6,6 +6,7 @@ import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
 import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
+import { plan, MIN_GAIN } from '../src/planner.js';
 
 const out = document.getElementById('out');
 let passed = 0, failed = 0;
@@ -158,6 +159,38 @@ await test('Lookahead: +2/+3 checked for upgrades whose +1 is not a clear gain',
   const clearWithAhead = ranked.rows.filter((r) => r.clearGain && r.lookahead);
   return { ok: withAhead.length > 0 && clearWithAhead.length === 0,
     detail: notClear.map((r) => `#${r.id}: ${(r.lookahead || []).map((x) => `+${x.levels} ${(x.gain * 100).toFixed(2)}%`).join(', ') || 'at cap'}`).join('; ') };
+});
+
+// ---- run planner (step 3) ----
+await test('Planner, row A without buying: level 27 at ≈ 18,600 s (18,513 s actual)', async () => {
+  const a = { ...imported.lvl26_exp_validation_a.account, current_exp: 200 };
+  const b = { stats: imported.lvl26_exp_validation_a.stats };
+  const p = await plan(pool, a, b, 'exp', { bank: 30000, purchases: false });
+  const lv = p.steps.find((s) => s.type === 'level');
+  return { ok: !!lv && lv.level === 27 && Math.abs(lv.t - 18600) / 18600 < 0.03 && p.steps.every((s) => s.type === 'level'),
+    detail: `level ${lv && lv.level} at ${lv && Math.round(lv.t).toLocaleString()} s; point placed in ${lv && lv.stat}` };
+});
+await test('Planner with buying: affordable, time-ordered, clear buys; ends level 31 sooner than not buying', async () => {
+  const a = { ...imported.lvl30_exp.account, holdings: { ...imported.lvl30_exp.account.holdings, rare: 8 } };
+  const b = { stats: imported.lvl30_exp.stats };
+  const p = await plan(pool, a, b, 'exp', { bank: 40000, maxSeeds: 20000 });
+  const q = await plan(pool, a, b, 'exp', { bank: 40000, purchases: false });
+  const ordered = p.steps.every((s, i) => i === 0 || p.steps[i - 1].t <= s.t + 1e-9);
+  const buys = p.steps.filter((s) => s.type === 'buy');
+  const lv = (x) => x.steps.find((s) => s.type === 'level')?.t ?? x.nextLevelAt;
+  const held = Object.values(p.end.holdings).every((v) => v >= 0);
+  return { ok: ordered && buys.length > 0 && buys.every((s) => s.gain >= MIN_GAIN) && held && lv(p) < lv(q),
+    detail: `${buys.length} buys, level 31 at ${Math.round(lv(p)).toLocaleString()} s vs ${Math.round(lv(q)).toLocaleString()} s without; ${(p.ms / 1000).toFixed(1)} s to plan` };
+});
+await test('Planner across a level-up: level recorded, stat point placed within budget', async () => {
+  const a = { ...imported.lvl30_exp.account, current_exp: 2800 };
+  const b = { stats: imported.lvl30_exp.stats };
+  const p = await plan(pool, a, b, 'exp', { bank: 3000, purchases: false });
+  const lv = p.steps.find((s) => s.type === 'level');
+  const used = Object.values(p.end.stats).reduce((x, y) => x + y, 0);
+  const before = Object.values(b.stats).reduce((x, y) => x + y, 0);
+  return { ok: !!lv && lv.level === 31 && p.end.level === 31 && used === before + (lv.stat ? 1 : 0) && b.stats === imported.lvl30_exp.stats,
+    detail: `level 31 at ${lv && Math.round(lv.t)} s, +1 ${lv && lv.stat}` };
 });
 
 // ---- codes ----
