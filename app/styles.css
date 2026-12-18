@@ -145,3 +145,15 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .rank-row .small-btn { margin: 0; flex: none; }
 .rank-ahead { grid-column: 1 / -1; color: var(--muted); }
 .rank-ahead .link { font-size: inherit; padding: 2px 4px; }
+
+/* Plan */
+.fresh { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); color: var(--muted); }
+.fresh.busy { color: var(--accent); }
+.stale-bar { justify-content: space-between; background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+.stale-bar .small-btn { flex: none; margin: 0; }
+.step-row { display: grid; grid-template-columns: 6.5em 1fr auto; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.step-row:last-child { border-bottom: 0; }
+.step-row.done { opacity: .55; }
+.step-row.end { border-top: 2px solid var(--line); }
+.step-t { color: var(--muted); font-size: .9rem; }
+.step-row .small-btn { margin: 0; flex: none; }

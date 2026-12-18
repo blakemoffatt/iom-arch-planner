@@ -101,10 +101,12 @@ function seedCap(pool, nOptions, maxSeeds) {
  */
 export async function rank(pool, account, build, goal, {
   minSeeds = DEFAULTS.minSeeds, maxSeeds = DEFAULTS.maxSeeds, onProgress = null,
+  upgrades = true, stats = true, lookahead = true,
 } = {}) {
   const metric = goalMetric(goal, account);
   const base = engineState(account, build.stats);
-  const opts = [...upgradeOptions(account, build, 1), ...statOptions(account, build)];
+  const opts = [...(upgrades ? upgradeOptions(account, build, 1) : []), ...(stats ? statOptions(account, build) : [])];
+  if (!opts.length) return { metric, rows: [], seedCap: maxSeeds, unassigned: unassigned(account, build) };
   const meta = new Map(opts.map((o) => [o.key, o]));
   const cap = seedCap(pool, opts.length, maxSeeds);
   const results = await compare(pool, base, opts, metric, {
@@ -115,7 +117,7 @@ export async function rank(pool, account, build, goal, {
 
   // Lookahead: +2 and +3 where +1 isn't a clear gain (breakpoint upgrades like Flat Damage).
   const ahead = [];
-  for (const row of rows) {
+  for (const row of lookahead ? rows : []) {
     if (row.kind !== 'upgrade' || row.clearGain) continue;
     for (const lv of [2, 3]) {
       const o = upgradeOptions(account, build, lv).find((x) => x.id === row.id);
