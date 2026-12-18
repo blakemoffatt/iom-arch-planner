@@ -14,6 +14,7 @@ import { SimPool, Cancelled } from '../src/sim.js';
 import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { plan as runPlanner } from '../src/planner.js';
+import { compareBuilds } from '../src/compare.js';
 
 // ---- small helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
@@ -231,6 +232,101 @@ async function importOptimizer(save) {
 }
 
 // ---- Builds --------------------------------------------------------------------------------
+// ---- Which build to run ----------------------------------------------------------------------
+const cmpState = { key: null, result: null, running: null, progress: '', error: null };
+
+const cmpKey = (a, d) => [d.builds.map((b) => `${b.id}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
+  d.settings.compareGoal, d.settings.compareAmount, a.banked_seconds, a.current_exp, JSON.stringify(a.holdings),
+  d.settings.planPurchases, d.settings.maxSeeds, d.settings.rateSeeds, a.current_max_floor].join('|');
+
+async function runCompare(key, a, d) {
+  cmpState.running = key; cmpState.error = null; cmpState.progress = 'Starting…';
+  const s = d.settings;
+  const onProgress = (msg) => {
+    if (cmpState.running !== key) return;
+    cmpState.progress = msg;
+    const el = document.getElementById('cmp-status');
+    if (el) el.textContent = msg;
+  };
+  try {
+    const result = await compareBuilds(getPool(), a, d.builds, s.compareGoal || 'exp', {
+      bank: a.banked_seconds, amount: s.compareAmount, purchases: s.planPurchases !== false,
+      rateSeeds: s.rateSeeds, maxSeeds: s.maxSeeds, onProgress });
+    if (cmpState.running !== key) return;
+    Object.assign(cmpState, { key, result, running: null, progress: '' });
+  } catch (e) {
+    if (cmpState.running !== key) return;
+    cmpState.running = null;
+    if (!(e instanceof Cancelled)) cmpState.error = e.message;
+  }
+  if (ui.tab === 'builds') render();
+}
+
+function compareCard() {
+  const d = D(), a = d.account;
+  const goal = d.settings.compareGoal || 'exp';
+  const frag = ['com', 'rare', 'epic'].includes(goal);
+  const key = cmpKey(a, d);
+  const res = cmpState.result;
+  const fresh = res && cmpState.key === key;
+  const busy = cmpState.running === key;
+  const setS = (label, fn) => change(label, (dd) => fn(dd.settings), { quiet: true });
+
+  const head = [
+    h('h2', {}, 'Which build to run'),
+    h('p', { class: 'muted tiny' }, `Plans every build over your ${secs(a.banked_seconds)} bank from the same start (EXP, fragments held, upgrades), `
+      + `${d.settings.planPurchases !== false ? 'buying upgrades along the way' : 'without buying anything'}. Change those on the Plan tab.`),
+    h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, h('span', {}, 'Goal'),
+        h('select', { onchange: (e) => setS('Compare goal', (st) => { st.compareGoal = e.target.value; }) },
+          Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === goal }, g.label)))),
+      frag ? numberField(`${CURRENCY_LABELS[goal]} to earn`, d.settings.compareAmount ?? 10,
+        (v) => setS('Compare amount', (st) => { st.compareAmount = v; }), { decimals: true, step: 0.01 })
+        : h('div', { class: 'field muted tiny' }, goal === 'exp' ? `Target: level ${a.arch_level + 1}` : `Target: floor ${(a.current_max_floor | 0) + 1}`)),
+  ];
+  const bar = !(a.banked_seconds > 0) ? h('p', { class: 'warn small' }, 'Enter your banked seconds on the Plan tab first.')
+    : d.builds.length < 2 ? h('p', { class: 'muted small' }, 'Save at least two builds to compare them.')
+      : busy ? h('p', { class: 'fresh busy small', id: 'cmp-status' }, cmpState.progress || 'Comparing…')
+        : cmpState.error ? h('p', { class: 'warn small' }, `Comparing failed: ${cmpState.error}`)
+          : fresh ? null
+            : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Comparison is out of date.' : `Takes a few seconds per build.`),
+              h('button', { class: 'small-btn', onclick: () => { runCompare(key, a, d); render(); } }, res ? 'Update' : 'Compare'));
+
+  const out = [...head, bar];
+  if (res) {
+    const st = res.stop;
+    const col = (k, r, text) => h('span', { class: res.best[k] === r.build.id && res.rows.length > 1 ? 'best-val' : '' }, text);
+    for (const r of res.rows) {
+      const live = d.builds.find((x) => x.id === r.build.id);
+      const e = r.atBank.earned;
+      const headline = st
+        ? (r.eta == null ? `not within ${secs(r.plan.end.t)}` : secs(r.eta))
+        : pct(r.atBank.rates.reach, 2);
+      const winner = st ? res.best.eta === r.build.id : res.best.reach === r.build.id;
+      out.push(h('div', { class: 'cmp-row' + (fresh ? '' : ' stale') },
+        h('div', { class: 'cmp-name' }, h('strong', {}, live ? live.name : r.build.name),
+          winner && res.rows.length > 1 ? h('span', { class: 'chip chip-ok' }, 'Best') : null),
+        h('div', { class: 'cmp-head num' }, h('span', { class: 'muted tiny' },
+          st ? (st.level ? `Level ${st.level} in ` : `${fmt(st.amount, 2)} ${CURRENCY_LABELS[st.frag]} in `) : `Runs reaching floor ${r.plan.target}: `), headline),
+        h('div', { class: 'muted tiny cmp-detail' }, `Over the bank: `,
+          col('xp', r, `${fmt(e.xp)} EXP`), ' · ', col('com', r, `${fmt(e.com, 2)} Common`), ' · ',
+          col('rare', r, `${fmt(e.rare, 2)} Rare`), ' · ', col('epic', r, `${fmt(e.epic, 2)} Epic`),
+          ` · ends level ${r.atBank.level}${r.plan.steps.filter((x) => x.type === 'buy').length ? ` · ${r.plan.steps.filter((x) => x.type === 'buy' && x.t <= res.bank).length} buys` : ''}`),
+        live && live.id !== d.activeBuildId
+          ? h('button', { class: 'secondary small-btn', onclick: () => {
+            change(`Plan with ${live.name}`, (dd) => { dd.activeBuildId = live.id; dd.builds.find((x) => x.id === live.id).goal = res.goal; }, { quiet: true });
+            ui.tab = 'plan'; render();
+          } }, 'Plan with this build')
+          : null));
+    }
+    out.push(details('cmp-help', 'How to read this',
+      h('p', { class: 'small' }, 'Each build is planned the same way as on the Plan tab, using the goal above to choose purchases and stat points, and the same simulated runs for every build. Times past the end of the bank assume you keep running the same build.'),
+      h('p', { class: 'small' }, 'Bold numbers are the best of the builds over the bank. A build made by the Arch optimizer can be imported (Settings) and compared here as a cross-check.'),
+      h('p', { class: 'small' }, 'Different builds need you to re-assign stats in game, so a small difference may not be worth switching for.')));
+  }
+  return h('section', { class: 'card' }, out);
+}
+
 function buildsTab() {
   const d = D(), a = d.account;
   const out = [];
@@ -240,6 +336,7 @@ function buildsTab() {
     out.push(h('section', { class: 'card' }, h('h2', {}, 'No builds yet'),
       h('p', { class: 'muted' }, 'Import one from the Arch optimizer (Settings), or add a blank one.')));
   }
+  if (d.builds.length) out.push(compareCard());
   for (const b of d.builds) out.push(buildCard(a, b));
   out.push(h('div', { class: 'row' },
     h('button', { class: 'secondary', onclick: () => {

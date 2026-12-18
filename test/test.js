@@ -7,6 +7,7 @@ import { makeCode, readText } from '../src/codes.js';
 import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
+import { compareBuilds } from '../src/compare.js';
 
 const out = document.getElementById('out');
 let passed = 0, failed = 0;
@@ -191,6 +192,28 @@ await test('Planner across a level-up: level recorded, stat point placed within 
   const before = Object.values(b.stats).reduce((x, y) => x + y, 0);
   return { ok: !!lv && lv.level === 31 && p.end.level === 31 && used === before + (lv.stat ? 1 : 0) && b.stats === imported.lvl30_exp.stats,
     detail: `level 31 at ${lv && Math.round(lv.t)} s, +1 ${lv && lv.stat}` };
+});
+
+// ---- which build (step 4) ----
+await test('Planner with a target: matches the plain plan up to the bank, then carries on to the target', async () => {
+  const a = { ...imported.lvl30_exp.account, holdings: { ...imported.lvl30_exp.account.holdings, rare: 8 } };
+  const b = { stats: imported.lvl30_exp.stats };
+  const plain = await plan(pool, a, b, 'exp', { bank: 10000, maxSeeds: 20000 });
+  const far = await plan(pool, a, b, 'exp', { bank: 10000, maxSeeds: 20000, stop: { level: 31 }, horizon: 100000 });
+  const same = Math.abs(far.atBank.earned.xp - plain.earned.xp) < 1e-6 && far.atBank.level === plain.end.level;
+  const lv = far.steps.find((s) => s.type === 'level');
+  return { ok: same && lv && Math.abs(far.reachedAt - lv.t) < 1e-6 && far.reachedAt > 10000,
+    detail: `EXP at bank ${plain.earned.xp.toFixed(1)} both ways; level 31 at ${Math.round(far.reachedAt).toLocaleString()} s` };
+});
+await test('Which build: EXP build reaches level 31 first, Rare build earns more Rare', async () => {
+  const a = imported.lvl30_exp.account;
+  const builds = [{ id: 'e', name: 'EXP', stats: imported.lvl30_exp.stats }, { id: 'r', name: 'Rare', stats: imported.lvl30_rare.stats }];
+  const lvl = await compareBuilds(pool, a, builds, 'exp', { bank: 20000, purchases: false });
+  const rare = await compareBuilds(pool, a, builds, 'rare', { bank: 20000, amount: 15, purchases: false });
+  const [e, r] = lvl.rows;
+  const [e2, r2] = rare.rows;
+  return { ok: lvl.best.eta === 'e' && lvl.best.xp === 'e' && rare.best.eta === 'r' && rare.best.rare === 'r' && r2.eta < e2.eta,
+    detail: `level 31: ${Math.round(e.eta)} s vs ${Math.round(r.eta)} s; 15 Rare: ${Math.round(e2.eta)} s vs ${Math.round(r2.eta)} s` };
 });
 
 // ---- codes ----

@@ -35,7 +35,12 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
  */
 export async function plan(pool, account, build, goal, {
   bank, purchases = true, rateSeeds = RATE_SEEDS, maxSeeds, onProgress = null,
+  stop = null, horizon = bank,
 } = {}) {
+  // stop: { level: L } or { frag: 'rare', amount: N } (earned since now). With a stop, planning goes on
+  // past the bank (up to `horizon` seconds) until the target is reached; `atBank` keeps the totals at
+  // the end of the bank, and `reachedAt` is when the target came (null if not within the horizon).
+  const until = stop ? Math.max(bank, horizon) : bank;
   const started = performance.now();
   const acc = clone(account);
   const b = { ...build, stats: { ...build.stats } };
@@ -45,13 +50,23 @@ export async function plan(pool, account, build, goal, {
   const steps = [];
   const earned = { xp: 0, ...Object.fromEntries(FRAG_KEYS.map((k) => [k, 0])) };
   const target = goalMetric(goal, acc).floor ?? (acc.current_max_floor | 0) + 1;
-  const progress = (msg) => onProgress && onProgress(msg, bank > 0 ? Math.min(1, t / bank) : 0);
+  const progress = (msg) => onProgress && onProgress(msg, until > 0 ? Math.min(1, t / until) : 0);
+  let atBank = null, reachedAt = null;
+  const snapshot = () => ({ t, level: acc.arch_level, exp, earned: { ...earned }, holdings: { ...hold },
+    steps: steps.length, rates: r });
 
   let r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
   const start = { ...r, level: acc.arch_level };
 
-  for (let i = 0; i < MAX_STEPS && t < bank; i++) {
-    const left = bank - t;
+  const reachedLevel = () => {
+    if (stop && stop.level && reachedAt === null && acc.arch_level >= stop.level) reachedAt = t;
+  };
+  reachedLevel();
+  // Plan to the end of the bank, and past it until the target is reached.
+  const end = () => (reachedAt !== null || !stop ? bank : until);
+  for (let i = 0; i < MAX_STEPS && t < end(); i++) {
+    if (!atBank && t >= bank) atBank = snapshot();
+    const left = end() - t;
     const need = Math.max(0, expToNext(acc.arch_level) - exp);
     const tLevel = r.xp > 0 ? need / r.xp : Infinity;
 
@@ -84,13 +99,20 @@ export async function plan(pool, account, build, goal, {
       }
     }
 
-    const dt = Math.min(left, tLevel, buy ? buy.wait : Infinity);
+    // Stop points that aren't events: the end of the bank, and a fragment target.
+    const tBank = !atBank && bank > t ? bank - t : Infinity;
+    const tFrag = stop && stop.frag && reachedAt === null
+      ? (r.frag[stop.frag] > 0 ? Math.max(0, stop.amount - earned[stop.frag]) / r.frag[stop.frag] : Infinity) : Infinity;
+    const dt = Math.min(left, tLevel, buy ? buy.wait : Infinity, tBank, tFrag);
     // Earn for dt seconds.
     exp += r.xp * dt;
     earned.xp += r.xp * dt;
     for (const k of FRAG_KEYS) { hold[k] = (hold[k] || 0) + r.frag[k] * dt; earned[k] += r.frag[k] * dt; }
     t += dt;
 
+    const event = Math.min(tLevel, buy ? buy.wait : Infinity);
+    if (tFrag <= dt && tFrag < event) { reachedAt = t; if (tBank <= dt) atBank = snapshot(); continue; }
+    if (tBank <= dt && tBank < event) { atBank = snapshot(); continue; }
     if (tLevel <= dt && tLevel <= (buy ? buy.wait : Infinity)) {
       // Level up: one more stat point, placed where it helps the goal most.
       exp = Math.max(0, exp - expToNext(acc.arch_level));
@@ -109,14 +131,17 @@ export async function plan(pool, account, build, goal, {
       steps.push({ t, type: 'buy', id: row.id, name: row.name, from: row.from, to: row.to, cost: row.cost,
         gain: row.gain, half95: row.half95, relative: row.relative });
     } else {
-      break;   // bank used up
+      break;   // bank (or horizon) used up
     }
+    reachedLevel();
     progress(`Simulating the new build (step ${steps.length + 1})…`);
     r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
   }
 
   const need = Math.max(0, expToNext(acc.arch_level) - exp);
+  if (!atBank) atBank = snapshot();   // bank ended exactly on an event, or ran out of steps
   return {
+    atBank, reachedAt, stop,
     goal, bank, purchases, target,
     steps, earned, start,
     end: { t, level: acc.arch_level, exp, holdings: hold, stats: b.stats, upgrade_levels: acc.upgrade_levels, rates: r },
