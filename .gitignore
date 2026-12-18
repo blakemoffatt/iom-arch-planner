@@ -1,0 +1,5 @@
+# Real saves stay local (they include profile names)
+local/
+*.save.json
+__pycache__/
+.claude/
