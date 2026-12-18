@@ -5,6 +5,7 @@ import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
 import { buildRates } from '../src/rates.js';
+import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 
 const out = document.getElementById('out');
 let passed = 0, failed = 0;
@@ -118,6 +119,45 @@ await test('Validation row A: level 26 → 27 from 200 EXP ≈ 18,513 s actual (
   const r = await buildRates(pool, a, { stats: imported.lvl26_exp_validation_a.stats }, 20000);
   const s = r.nextLevel.seconds;
   return { ok: Math.abs(s - 18600) / 18600 < 0.03, detail: `${Math.round(s).toLocaleString()} s (EXP/s ${r.xp.value.toFixed(5)})` };
+});
+
+// ---- rankings (step 2) ----
+await test('Cost of several levels: #9 21→24 = 23.00 + 27.60 + 33.12 Common', () => {
+  const c = costRange(9, 21, 24, imported.lvl30_exp.account);
+  return { ok: c.currency === 'com' && Math.abs(c.amount - 83.72) < 1e-9, detail: `${c.amount} ${c.currency}` };
+});
+await test('Options: open upgrades only, gem upgrades capped at level + 4, stats below cap', () => {
+  const a = imported.lvl30_exp.account, b = { stats: imported.lvl30_exp.stats };
+  const ups = upgradeOptions(a, b).map((o) => o.id);
+  const stats = statOptions(a, b).map((o) => o.stat);
+  const capped = upgradeOptions({ ...a, upgrade_levels: { ...a.upgrade_levels, 3: 34 } }, b).some((o) => o.id === 3);
+  const want = [3, 4, 5, 8, 9, 10, 11, 13, 14, 15, 16, 18];
+  return { ok: json(ups) === json(want) && !capped && !stats.includes('Int') && stats.includes('Str') && !stats.includes('Div'),
+    detail: `upgrades ${ups.join(',')}; stats ${stats.join(',')}` };
+});
+let ranked;
+await test('Ranking the EXP build for EXP: settles, groups by currency, matches direct maths', async () => {
+  const a = imported.lvl30_exp.account, b = { stats: imported.lvl30_exp.stats };
+  ranked = await rank(pool, a, b, 'exp', { maxSeeds: 20000 });
+  const fd = ranked.rows.find((r) => r.kind === 'upgrade' && r.id === 9);
+  const base = stateOf('lvl30_exp');
+  const cand = JSON.parse(JSON.stringify(base)); cand.upgrade_levels[9] += 1;
+  const n = fd.result.n;
+  const [bb, cc] = await Promise.all([pool.rows(pool.prepare(base), n), pool.rows(pool.prepare(cand), n)]);
+  const direct = rateDiff(bb, cc, 1, n);
+  const groups = byCurrency(ranked.rows);
+  const orderOk = [...groups.values()].every((l) => l.every((r, i) => i === 0 || l[i - 1].perCost >= r.perCost));
+  const expGain = ranked.rows.find((r) => r.id === 11);
+  return { ok: fd.result.diff === direct.diff && orderOk && groups.has('com') && groups.has('rare') && groups.has('stat')
+      && ranked.rows.every((r) => r.status !== 'more'),
+    detail: `#9 ${(fd.gain * 100).toFixed(2)}% ± ${(fd.half95 * 100).toFixed(2)} after ${n} seeds; #11 Exp Gain ${(expGain.gain * 100).toFixed(2)}% (${expGain.status})` };
+});
+await test('Lookahead: +2/+3 checked for upgrades whose +1 is not a clear gain', () => {
+  const notClear = ranked.rows.filter((r) => r.kind === 'upgrade' && !r.clearGain);
+  const withAhead = notClear.filter((r) => r.lookahead && r.lookahead.length);
+  const clearWithAhead = ranked.rows.filter((r) => r.clearGain && r.lookahead);
+  return { ok: withAhead.length > 0 && clearWithAhead.length === 0,
+    detail: notClear.map((r) => `#${r.id}: ${(r.lookahead || []).map((x) => `+${x.levels} ${(x.gain * 100).toFixed(2)}%`).join(', ') || 'at cap'}`).join('; ') };
 });
 
 // ---- codes ----

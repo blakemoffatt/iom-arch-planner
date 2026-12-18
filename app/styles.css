@@ -125,3 +125,23 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .dlg::backdrop { background: rgba(0,0,0,.4); }
 .dlg h2 { margin: 0 0 8px; font-size: 1.15rem; }
 .dlg ul { padding-left: 20px; }
+
+/* Upgrades (rankings) */
+.chip-ok { background: #e3f5ea; color: var(--ok); }
+.chip-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+@media (prefers-color-scheme: dark) { .chip-ok { background: #18352a; } }
+.chip { margin-left: 6px; vertical-align: 1px; }
+.strong { font-weight: 700; }
+.stale { opacity: .6; }
+.holdings .field > span:first-child { font-size: .8rem; }
+.rank-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 4px 10px; align-items: center;
+  padding: 10px 0; border-bottom: 1px solid var(--line);
+}
+.rank-row:last-child { border-bottom: 0; }
+.rank-row.buy { background: linear-gradient(90deg, var(--accent-soft), transparent 70%); margin: 0 -16px; padding: 10px 16px; }
+.rank-name { font-weight: 700; }
+.rank-gain { text-align: right; min-width: 5.5em; }
+.rank-row .small-btn { margin: 0; flex: none; }
+.rank-ahead { grid-column: 1 / -1; color: var(--muted); }
+.rank-ahead .link { font-size: inherit; padding: 2px 4px; }

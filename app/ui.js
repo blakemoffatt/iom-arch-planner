@@ -12,6 +12,7 @@ import {
 import { makeCode, readText } from '../src/codes.js';
 import { SimPool, Cancelled } from '../src/sim.js';
 import { buildRates } from '../src/rates.js';
+import { rank as rankAll, byCurrency } from '../src/roi.js';
 
 // ---- small helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
@@ -41,12 +42,8 @@ const sig = (n, s = 4) => {
   const d = Math.max(0, s - 1 - Math.floor(Math.log10(Math.abs(n))));
   return fmt(n, Math.min(d, 8));
 };
-const dur = (s) => {
-  if (!Number.isFinite(s)) return '–';
-  if (s < 90) return `${fmt(s)} s`;
-  const hrs = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  return hrs ? `${hrs} h ${m} min` : `${m} min`;
-};
+/** Banked time, always in seconds (how the game shows banked Arch time). */
+const secs = (s) => (Number.isFinite(s) ? `${fmt(s)} s` : '–');
 const pct = (p, d = 1) => `${fmt(p * 100, d)}%`;
 const cost = (c) => (c ? `${c.currency === 'gems' ? fmt(c.amount) : fmt(c.amount, 2)} ${CURRENCY_LABELS[c.currency]}` : '');
 
@@ -75,7 +72,7 @@ function toast(msg, { undo = true } = {}) {
     } }, 'Undo') : null);
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 10000);
 }
 const change = (label, fn, { quiet = false } = {}) => {
   store.change(label, fn);
@@ -109,7 +106,7 @@ function dialog(title, body, buttons) {
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['builds', 'Builds'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
+    ? [['builds', 'Builds'], ['upgrades', 'Upgrades'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
     : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
 }
 
@@ -312,8 +309,8 @@ function fillRates(b, el) {
   put(el, 
     r ? null : h('p', { class: 'muted tiny' }, 'Updating…'),
     line('EXP per banked second', sig(show.xp.value), sig(show.xp.half95, 2), goal === 'exp'),
-    line(`Level ${a.arch_level + 1} in`, nl.need > 0 ? dur(nl.seconds) : 'ready', null, goal === 'exp'),
-    nl.need > 0 ? h('p', { class: 'muted tiny right' }, `${fmt(nl.need)} EXP to go · range ${dur(nl.low)} to ${dur(nl.high)} (banked)`) : null,
+    line(`Level ${a.arch_level + 1} in (banked)`, nl.need > 0 ? secs(nl.seconds) : 'ready', null, goal === 'exp'),
+    nl.need > 0 ? h('p', { class: 'muted tiny right' }, `${fmt(nl.need)} EXP to go · range ${secs(nl.low)} to ${secs(nl.high)}`) : null,
     line('Common per banked hour', sig(show.com.value), sig(show.com.half95, 2), goal === 'com'),
     line('Rare per banked hour', sig(show.rare.value), sig(show.rare.half95, 2), goal === 'rare'),
     line('Epic per banked hour', sig(show.epic.value), sig(show.epic.half95, 2), goal === 'epic'),
@@ -348,6 +345,181 @@ async function queueRates() {
       if (el && cur && rateKey(D().account, cur) === key) fillRates(cur, el);
     }
   } finally { ratesBusy = false; }
+}
+
+// ---- Upgrades (global ROI) -----------------------------------------------------------------
+const CURRENCY_ORDER = ['stat', 'com', 'rare', 'epic', 'leg', 'myth', 'div', 'gems'];
+const FRAG_INDEX = { com: 1, rare: 2, epic: 3, leg: 4, myth: 5, div: 6 };
+const rank = { key: null, result: null, running: null, progress: '', error: null, rates: null };
+
+const activeBuild = () => {
+  const d = D();
+  return d.builds.find((b) => b.id === d.activeBuildId) || d.builds[0] || null;
+};
+const rankKey = (a, b) => [getPool().prepare(engineState(a, b.stats)).hash, b.goal, D().settings.maxSeeds,
+  a.current_max_floor].join('|');
+
+async function runRank(key, a, b) {
+  const pool = getPool();
+  rank.running = key; rank.error = null; rank.progress = 'Starting…';
+  try {
+    const rates = await buildRates(pool, a, b, D().settings.rateSeeds);
+    if (rank.running !== key) return;
+    const result = await rankAll(pool, a, b, b.goal, {
+      maxSeeds: D().settings.maxSeeds,
+      onProgress: (phase, res) => {
+        if (rank.running !== key) return;
+        const done = res.filter((r) => r.status !== 'more').length;
+        rank.progress = phase === 'main'
+          ? `Simulating: ${done} of ${res.length} options settled`
+          : `Checking +2 and +3 levels: ${done} of ${res.length}`;
+        const el = document.getElementById('rank-status');
+        if (el) el.textContent = rank.progress;
+      },
+    });
+    if (rank.running !== key) return;
+    Object.assign(rank, { key, result, rates, running: null, progress: '' });
+  } catch (e) {
+    if (rank.running !== key) return;
+    rank.running = null;
+    if (!(e instanceof Cancelled)) rank.error = e.message;
+  }
+  if (ui.tab === 'upgrades') render();
+}
+
+/** Banked seconds until `c` is affordable at this build's rates, 0 if now, Infinity if never. */
+function waitFor(c, a, rates) {
+  const have = a.holdings[c.currency] || 0;
+  if (have >= c.amount) return 0;
+  const fi = FRAG_INDEX[c.currency];
+  if (fi == null || !rates) return Infinity;       // gems aren't earned in Arch
+  const perSec = rates[c.currency] ? rates[c.currency].value / 3600 : 0;
+  return perSec > 0 ? (c.amount - have) / perSec : Infinity;
+}
+
+function gainText(r, metric) {
+  if (metric.type === 'reach') return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 3)} pts`;
+  if (r.relative) return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 2)}%`;
+  return `${r.gain >= 0 ? '+' : '−'}${sig(Math.abs(r.gain) * 3600, 3)}/h`;
+}
+function rangeText(r, metric) {
+  if (metric.type === 'reach') return `±${fmt(r.half95 * 100, 3)}`;
+  if (r.relative) return `±${fmt(r.half95 * 100, 2)}`;
+  return `±${sig(r.half95 * 3600, 2)}`;
+}
+function verdict(r) {
+  if (r.clearLoss) return h('span', { class: 'chip chip-bad' }, 'worse');
+  if (r.clearGain) return null;
+  if (r.status === 'stopped') return h('span', { class: 'chip chip-muted' }, 'negligible');
+  return h('span', { class: 'chip chip-muted' }, 'unclear');
+}
+
+function bought(row) {
+  const a = D().account;
+  const c = row.cost;
+  const short = (a.holdings[c.currency] || 0) < c.amount;
+  const label = `Bought #${row.id} ${row.name} ${row.to}`;
+  change(label, (d) => {
+    d.account.upgrade_levels[row.id] = row.to;
+    const left = (d.account.holdings[c.currency] || 0) - c.amount;
+    d.account.holdings[c.currency] = Math.max(0, c.currency === 'gems' ? Math.floor(left) : Math.round(left * 100) / 100);
+    d.account.updated_at = new Date().toISOString();
+  });
+  if (short) toast(`${label} (you had less ${CURRENCY_LABELS[c.currency]} than it costs, so holdings are now 0)`);
+}
+
+function placed(row, b) {
+  change(`${b.name}: placed a point in ${row.stat}`, (d) => {
+    d.builds.find((x) => x.id === b.id).stats[row.stat] += 1;
+  });
+}
+
+function rankRow(row, ctx) {
+  const { a, b, metric, rates, isBest, buyNow } = ctx;
+  const isStat = row.kind === 'stat';
+  const wait = isStat ? null : waitFor(row.cost, a, rates);
+  const when = isStat
+    ? (ctx.unassigned > 0 ? 'You have a point to place' : `Next point at level ${a.arch_level + 1}`)
+    : wait === 0 ? 'Affordable now' : Number.isFinite(wait) ? `Affordable in ${secs(wait)} (banked)` : 'Not affordable yet';
+  // Show +2/+3 only when it beats +1 per unit spent and isn't negligible next to the best in its currency.
+  const look = (row.lookahead || []).filter((x) => x.clearGain && x.perCost > Math.max(0, row.perCost)
+    && x.perCost >= ctx.bestPerCost / 4);
+  return h('div', { class: 'rank-row' + (buyNow ? ' buy' : '') },
+    h('div', { class: 'rank-main' },
+      h('div', { class: 'rank-name' },
+        isStat ? `+1 ${STAT_LABELS[row.stat]}` : h('span', {}, h('span', { class: 'muted' }, `#${row.id} `), row.name),
+        h('span', { class: 'muted small' }, ` ${row.from}→${row.to}`),
+        buyNow ? h('span', { class: 'chip chip-ok' }, isStat ? 'Place now' : 'Buy now')
+          : isBest && row.clearGain ? h('span', { class: 'chip chip-accent' }, 'Best') : null,
+        verdict(row)),
+      h('div', { class: 'muted tiny' }, isStat ? '1 stat point' : cost(row.cost), ' · ', when)),
+    h('div', { class: 'rank-gain num' },
+      h('div', { class: row.clearGain ? 'strong' : '' }, gainText(row, metric)),
+      h('div', { class: 'muted tiny' }, rangeText(row, metric))),
+    isStat
+      ? (ctx.unassigned > 0 ? h('button', { class: 'secondary small-btn', onclick: () => placed(row, b) }, 'Placed') : null)
+      : h('button', { class: 'secondary small-btn', onclick: () => bought(row) }, 'Bought'),
+    look.length ? h('div', { class: 'rank-ahead tiny' }, look.map((x) => h('div', {},
+      `+${x.levels} levels (${x.from}→${x.to}): ${gainText(x, metric)} ${rangeText(x, metric)} for ${cost(x.cost)}, better per ${CURRENCY_LABELS[x.cost.currency]} than +1 `,
+      h('button', { class: 'link', onclick: () => bought(x) }, `Bought +${x.levels}`)))) : null);
+}
+
+function rankTab() {
+  const d = D(), a = d.account, b = activeBuild();
+  if (!b) return [h('section', { class: 'card' }, h('h2', {}, 'No builds yet'), h('p', { class: 'muted' }, 'Add or import a build first.'))];
+  const key = rankKey(a, b);
+  if (rank.key !== key && rank.running !== key) runRank(key, a, b);
+  const res = rank.result;
+  const stale = rank.key !== key;
+  const metric = res ? res.metric : null;
+
+  const head = h('section', { class: 'card' },
+    h('div', { class: 'grid2' },
+      h('label', { class: 'field' }, h('span', {}, 'Build'),
+        h('select', { onchange: (e) => change('Switched build', (dd) => { dd.activeBuildId = e.target.value; }, { quiet: true }) },
+          d.builds.map((x) => h('option', { value: x.id, selected: x.id === b.id }, x.name)))),
+      h('label', { class: 'field' }, h('span', {}, 'Rank by'),
+        h('select', { onchange: (e) => change(`${b.name}: goal ${GOALS[e.target.value].label}`,
+          (dd) => { dd.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
+        Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === b.goal }, g.label))))),
+    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
+      (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
+    h('p', { class: 'muted tiny', id: 'rank-status' },
+      rank.error ? `Simulation failed: ${rank.error}` : stale ? (rank.progress || 'Simulating…')
+        : `Up to date · each option compared on the same runs as your build (up to ${fmt(res.seedCap)})`));
+
+  if (!res) return [head, h('p', { class: 'muted center' }, 'Simulating…')];
+  const ctxBase = { a, b, metric, rates: stale ? null : rank.rates, unassigned: res.unassigned };
+  const groups = byCurrency(res.rows);
+  // Stat points go first when there's one to place, otherwise last.
+  const order = res.unassigned > 0 ? CURRENCY_ORDER : [...CURRENCY_ORDER.slice(1), 'stat'];
+  const cards = order.filter((c) => groups.has(c)).map((c) => {
+    const rows = groups.get(c);
+    const isStat = c === 'stat';
+    const best = rows.find((r) => r.clearGain);
+    const buy = isStat
+      ? (res.unassigned > 0 ? best : null)
+      : rows.find((r) => r.clearGain && (a.holdings[c] || 0) >= r.cost.amount);
+    const title = isStat ? 'Stat points' : c === 'gems' ? 'Gem upgrades' : `${CURRENCY_LABELS[c]} upgrades`;
+    const have = isStat ? (res.unassigned > 0 ? `${res.unassigned} to place` : 'value of your next point')
+      : `you have ${c === 'gems' ? fmt(a.holdings[c] || 0) : fmt(a.holdings[c] || 0, 2)}`;
+    return h('section', { class: 'card' + (stale ? ' stale' : '') },
+      h('div', { class: 'card-head' }, h('h2', {}, title), h('span', { class: 'muted small' }, have)),
+      h('p', { class: 'muted tiny' }, isStat ? 'Ranked by gain per point.' : `Ranked by gain per ${CURRENCY_LABELS[c]} spent.`),
+      rows.map((r) => rankRow(r, { ...ctxBase, bestPerCost: best ? best.perCost : 0, isBest: r === best,
+        buyNow: !stale && r === buy })));
+  });
+  const goalWord = metric.type === 'reach' ? `chance per run of reaching floor ${metric.floor}` : `${metric.label} per banked second`;
+  return [head,
+    stale ? h('p', { class: 'muted small center' }, 'Updating… (showing the last results)') : null,
+    ...cards,
+    details('rank-help', 'How to read this',
+      h('p', { class: 'small' }, `Each row is one more level (or one stat point), and the number is the change in ${goalWord}`,
+        metric.type === 'reach' ? ', in percentage points.' : ' compared with your build now.',
+        ' The ± is its 95% range. Every option runs on the same simulated runs as your build, so luck cancels out.'),
+      h('p', { class: 'small' }, '“Unclear” means it couldn’t be told apart from no change within the run limit. “Negligible” means it’s too small to matter next to the best option in that currency.'),
+      h('p', { class: 'small' }, 'Where +1 isn’t a clear gain, +2 and +3 levels are checked too (some upgrades, like Flat Damage, only pay off at a breakpoint). They’re listed under the row when they’re better per unit spent.'),
+      h('p', { class: 'small' }, 'Tap Bought after buying in game: it raises the level and takes the cost out of your holdings. Then the list updates. Undo is in the message at the bottom.'))];
 }
 
 // ---- Account ------------------------------------------------------------------------------
@@ -500,7 +672,7 @@ export function render() {
   if (!ui.tab || !tabs().some(([id]) => id === ui.tab)) ui.tab = D().account ? 'builds' : 'setup';
   const y = window.scrollY;
   ui.ratesEls.clear();
-  const body = { setup: setupTab, builds: buildsTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
+  const body = { setup: setupTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
   const err = store.saveError();
   put(root, header(),
     err ? h('p', { class: 'warn' }, `Couldn’t save on this device: ${err.message}`) : null,
