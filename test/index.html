@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arch Planner: tests</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; max-width: 760px; margin: 0 auto; padding: 16px; }
+  li { margin: 4px 0; } .pass { color: #1f8a4c; } .fail { color: #c0392b; font-weight: 700; }
+  .note { color: #888; font-size: .9em; } code { font-size: .9em; }
+</style>
+</head>
+<body>
+<h1>Arch Planner tests</h1>
+<p class="note">Checks the app's importer, sim core and maths against the Python engine (tools/make_test_data.py).
+  Doesn't touch your saved data.</p>
+<p id="summary">Running…</p>
+<ol id="out"></ol>
+<script src="../vendor/arch/wasm_state_codec.js"></script>
+<script type="module" src="test.js"></script>
+</body>
+</html>

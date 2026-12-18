@@ -2,22 +2,21 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)">
 <title>Arch Planner</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-         max-width: 560px; margin: 0 auto; padding: 32px 16px; }
-  a { color: #2f6fdf; }
-  .muted { color: #888; font-size: .9rem; }
-</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<link rel="stylesheet" href="app/styles.css">
 </head>
 <body>
-<h1>Arch Planner</h1>
-<p>A planner for Idle Obelisk Miner's Archaeology. Under construction.</p>
-<p><a href="bench/">Engine benchmark</a></p>
-<p class="muted">Uses the simulation engine from
-  <a href="https://github.com/lobogrande/IoM-Arch-Optimizer-Web">IoM Arch Optimizer</a>
-  by lobogrande (MIT license).</p>
+<div id="app"><p class="muted center" style="padding:40px">Loading…</p></div>
+<div id="toast" class="toast" hidden></div>
+<noscript>This app needs JavaScript.</noscript>
+<!-- Upstream codec (classic script, sets self.IoMWasmStateCodec) -->
+<script src="vendor/arch/wasm_state_codec.js"></script>
+<script type="module" src="app/ui.js"></script>
 </body>
 </html>

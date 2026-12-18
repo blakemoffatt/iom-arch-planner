@@ -1,0 +1,377 @@
+{
+ "seeds": [
+  1,
+  5000
+ ],
+ "columns": [
+  "total_time",
+  "total_xp",
+  "frag0",
+  "frag1",
+  "frag2",
+  "frag3",
+  "frag4",
+  "frag5",
+  "frag6",
+  "highest_floor"
+ ],
+ "fixtures": {
+  "lvl30_exp": {
+   "state": {
+    "asc1_unlocked": false,
+    "asc2_unlocked": false,
+    "arch_level": 30,
+    "current_max_floor": 7,
+    "hades_idol_level": 0,
+    "total_infernal_cards": 0,
+    "starting_speed_pool": 0,
+    "arch_ability_infernal_bonus": 0.0,
+    "base_stats": {
+     "Str": 3,
+     "Agi": 0,
+     "Per": 0,
+     "Int": 25,
+     "Luck": 2,
+     "Div": 0,
+     "Corr": 0
+    },
+    "upgrade_levels": {
+     "3": 1,
+     "8": 2,
+     "9": 21,
+     "10": 5,
+     "11": 13,
+     "12": 0,
+     "13": 10,
+     "14": 4,
+     "15": 5,
+     "16": 1,
+     "17": 0,
+     "19": 0,
+     "24": 0,
+     "27": 0,
+     "32": 0,
+     "34": 0,
+     "40": 0,
+     "46": 0,
+     "47": 0,
+     "48": 0,
+     "49": 0,
+     "50": 0,
+     "51": 0,
+     "52": 0,
+     "53": 0,
+     "54": 0,
+     "55": 0
+    },
+    "external_levels": {
+     "5": -1,
+     "6": -1,
+     "7": -1,
+     "8": 0,
+     "22": 0,
+     "23": 0,
+     "24": 0,
+     "25": 0,
+     "26": 0,
+     "27": 0
+    },
+    "cards": {
+     "dirt1": 1,
+     "com1": 1,
+     "rare1": 1
+    }
+   },
+   "sums": [
+    524951.0,
+    49065.20999999987,
+    0.0,
+    519.2725999999958,
+    109.38840000000225,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    16845.0
+   ],
+   "reach_target_floor": 8,
+   "reach_count": 0
+  },
+  "lvl30_rare": {
+   "state": {
+    "asc1_unlocked": false,
+    "asc2_unlocked": false,
+    "arch_level": 30,
+    "current_max_floor": 7,
+    "hades_idol_level": 0,
+    "total_infernal_cards": 0,
+    "starting_speed_pool": 0,
+    "arch_ability_infernal_bonus": 0.0,
+    "base_stats": {
+     "Str": 11,
+     "Agi": 9,
+     "Per": 8,
+     "Int": 0,
+     "Luck": 2,
+     "Div": 0,
+     "Corr": 0
+    },
+    "upgrade_levels": {
+     "3": 1,
+     "8": 2,
+     "9": 21,
+     "10": 5,
+     "11": 13,
+     "12": 0,
+     "13": 10,
+     "14": 4,
+     "15": 5,
+     "16": 1,
+     "17": 0,
+     "19": 0,
+     "24": 0,
+     "27": 0,
+     "32": 0,
+     "34": 0,
+     "40": 0,
+     "46": 0,
+     "47": 0,
+     "48": 0,
+     "49": 0,
+     "50": 0,
+     "51": 0,
+     "52": 0,
+     "53": 0,
+     "54": 0,
+     "55": 0
+    },
+    "external_levels": {
+     "5": -1,
+     "6": -1,
+     "7": -1,
+     "8": 0,
+     "22": 0,
+     "23": 0,
+     "24": 0,
+     "25": 0,
+     "26": 0,
+     "27": 0
+    },
+    "cards": {
+     "dirt1": 1,
+     "com1": 1,
+     "rare1": 1
+    }
+   },
+   "sums": [
+    727370.5,
+    42003.16100000001,
+    0.0,
+    1117.2629999999951,
+    525.706499999998,
+    1.8485999999999956,
+    0.0,
+    0.0,
+    0.0,
+    25620.0
+   ],
+   "reach_target_floor": 8,
+   "reach_count": 0
+  },
+  "lvl26_exp_validation_a": {
+   "state": {
+    "asc1_unlocked": false,
+    "asc2_unlocked": false,
+    "arch_level": 26,
+    "current_max_floor": 6,
+    "hades_idol_level": 0,
+    "total_infernal_cards": 0,
+    "starting_speed_pool": 0,
+    "arch_ability_infernal_bonus": 0.0,
+    "base_stats": {
+     "Str": 11,
+     "Agi": 0,
+     "Per": 0,
+     "Int": 15,
+     "Luck": 0,
+     "Div": 0,
+     "Corr": 0
+    },
+    "upgrade_levels": {
+     "3": 1,
+     "8": 2,
+     "9": 18,
+     "10": 5,
+     "11": 6,
+     "12": 0,
+     "13": 5,
+     "14": 3,
+     "15": 1,
+     "16": 0,
+     "17": 0,
+     "19": 0,
+     "24": 0,
+     "27": 0,
+     "32": 0,
+     "34": 0,
+     "40": 0,
+     "46": 0,
+     "47": 0,
+     "48": 0,
+     "49": 0,
+     "50": 0,
+     "51": 0,
+     "52": 0,
+     "53": 0,
+     "54": 0,
+     "55": 0
+    },
+    "external_levels": {
+     "5": -1,
+     "6": -1,
+     "7": -1,
+     "8": 0,
+     "22": 0,
+     "23": 0,
+     "24": 0,
+     "25": 0,
+     "26": 0,
+     "27": 0
+    },
+    "cards": {
+     "dirt1": 1,
+     "com1": 1,
+     "rare1": 1
+    }
+   },
+   "sums": [
+    515784.0,
+    32497.912000000008,
+    0.0,
+    503.87699999999694,
+    94.29200000000141,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    16429.0
+   ],
+   "reach_target_floor": 7,
+   "reach_count": 0
+  },
+  "lvl26_rare_stale_profile_stats": {
+   "state": {
+    "asc1_unlocked": false,
+    "asc2_unlocked": false,
+    "arch_level": 26,
+    "current_max_floor": 6,
+    "hades_idol_level": 0,
+    "total_infernal_cards": 0,
+    "starting_speed_pool": 0,
+    "arch_ability_infernal_bonus": 0.0,
+    "base_stats": {
+     "Str": 11,
+     "Agi": 10,
+     "Per": 4,
+     "Int": 0,
+     "Luck": 1,
+     "Div": 0,
+     "Corr": 0
+    },
+    "upgrade_levels": {
+     "8": 2,
+     "9": 18,
+     "10": 5,
+     "11": 1,
+     "12": 0,
+     "13": 2,
+     "14": 2,
+     "15": 1,
+     "16": 0,
+     "17": 0,
+     "19": 0,
+     "24": 0,
+     "27": 0,
+     "32": 0,
+     "34": 0,
+     "40": 0,
+     "46": 0,
+     "47": 0,
+     "48": 0,
+     "49": 0,
+     "50": 0,
+     "51": 0,
+     "52": 0,
+     "53": 0,
+     "54": 0,
+     "55": 0
+    },
+    "external_levels": {
+     "5": -1,
+     "6": -1,
+     "7": -1,
+     "8": 0,
+     "22": 0,
+     "23": 0,
+     "24": 0,
+     "25": 0,
+     "26": 0,
+     "27": 0
+    },
+    "cards": {
+     "dirt1": 1,
+     "com1": 1,
+     "rare1": 1
+    }
+   },
+   "sums": [
+    723109.5,
+    28208.612000000176,
+    0.0,
+    842.3999999999935,
+    336.933999999996,
+    0.012,
+    0.0,
+    0.0,
+    0.0,
+    22700.0
+   ],
+   "reach_target_floor": 7,
+   "reach_count": 0
+  }
+ },
+ "pairs": [
+  {
+   "label": "exp30 Flat Damage #9 +1, EXP",
+   "fixture": "lvl30_exp",
+   "change": {
+    "upgrade": [
+     9,
+     1
+    ]
+   },
+   "column": 1,
+   "diff": 0.0003646692053806966,
+   "se": 3.718698670446358e-05,
+   "half95": 7.28864939407486e-05,
+   "base": 0.09346626637533764,
+   "cand": 0.09383093558071834
+  },
+  {
+   "label": "rare30 Str +1, Rare",
+   "fixture": "lvl30_rare",
+   "change": {
+    "stat": [
+     "Str",
+     1
+    ]
+   },
+   "column": 4,
+   "diff": 2.7260420743681736e-06,
+   "se": 5.063684835948855e-07,
+   "half95": 9.924822278459755e-07,
+   "base": 0.0007227492728946224,
+   "cand": 0.0007254753149689906
+  }
+ ]
+}

@@ -1,0 +1,148 @@
+// Account (shared game state) and builds (stat splits), and turning them into engine input.
+import { STATS, HOLDING_KEYS, statBudget, statCaps } from './gamedata.js';
+
+export const DATA_VERSION = 1;
+
+export function newAccount() {
+  return {
+    arch_level: 1, current_exp: 0, current_max_floor: 1,
+    asc1_unlocked: false, asc2_unlocked: false, geoduck_unlocked: false, hades_unlocked: false,
+    starting_speed_pool: 0, total_infernal_cards: 0, arch_ability_infernal_bonus_pct: 0,
+    upgrade_levels: {}, external_levels: {}, cards: {},
+    holdings: Object.fromEntries(HOLDING_KEYS.map((k) => [k, 0])),
+    banked_seconds: 0,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export const emptyStats = () => Object.fromEntries(STATS.map((s) => [s, 0]));
+
+let idSeq = 0;
+export const newId = () => Date.now().toString(36) + (idSeq++).toString(36);
+
+export function newBuild(name, goal, stats, account) {
+  return {
+    id: newId(), name, goal,
+    stats: { ...emptyStats(), ...stats },
+    made_at_level: account ? account.arch_level : null,
+    created_at: new Date().toISOString(),
+    reoptimize: false,
+    note: '',
+  };
+}
+
+/** Points the build hasn't placed yet (negative = over budget, e.g. after a level change). */
+export function unassigned(account, build) {
+  return statBudget(account) - STATS.reduce((t, s) => t + (build.stats[s] | 0), 0);
+}
+
+/** Stats that are over their cap for this account. */
+export function overCap(account, build) {
+  const caps = statCaps(account);
+  return STATS.filter((s) => (build.stats[s] | 0) > caps[s]);
+}
+
+/**
+ * Engine input for one build, in the shape wasm_state_codec.packPlayerState expects.
+ * Mirrors upstream OptimizerTab.jsx baseStateDict + engine_worker.js:
+ * infernal bonus as a fraction, Geoduck (external 8) forced to 0 unless unlocked,
+ * hades_idol_level from external 21.
+ */
+export function engineState(account, stats) {
+  const ext = { ...account.external_levels };
+  if (!account.geoduck_unlocked) ext[8] = 0;
+  return {
+    asc1_unlocked: !!account.asc1_unlocked,
+    asc2_unlocked: !!account.asc2_unlocked,
+    arch_level: account.arch_level | 0,
+    current_max_floor: account.current_max_floor | 0,
+    hades_idol_level: ext[21] | 0,
+    total_infernal_cards: account.total_infernal_cards | 0,
+    starting_speed_pool: account.starting_speed_pool | 0,
+    arch_ability_infernal_bonus: (parseFloat(account.arch_ability_infernal_bonus_pct) || 0) / 100,
+    base_stats: { ...emptyStats(), ...stats },
+    upgrade_levels: { ...account.upgrade_levels },
+    external_levels: ext,
+    cards: { ...account.cards },
+  };
+}
+
+/** External rows the WASM engine ignores (codec packs 0..21 only). */
+export const IGNORED_EXTERNALS = { 22: 'Lynx Star', 23: 'Kromak Statue', 24: 'W4 Statues Gilded',
+  25: 'World Quest 22', 26: 'Divine Challenge 14', 27: 'Divine Challenge 17' };
+
+export function ignoredExternals(account) {
+  return Object.entries(IGNORED_EXTERNALS)
+    .filter(([row]) => (account.external_levels[row] | 0) > 0)
+    .map(([, name]) => name);
+}
+
+// ---- import from the Arch optimizer's "download json" ------------------------------------
+
+const intMap = (o) => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, parseInt(v, 10) || 0]));
+
+/**
+ * Reads an export from the original tool. Levels, externals and cards come from the active
+ * profile; base_stats from the top level (the profile copy can be stale, see HANDOFF 2.4).
+ * Returns { account, stats, warnings } or throws if it doesn't look like an export.
+ */
+export function fromOptimizerExport(save) {
+  if (!save || !Array.isArray(save.profiles)) throw new Error("This doesn't look like an Arch optimizer export.");
+  const prof = save.profiles.find((p) => p.id === save.activeProfileId) || save.profiles[0];
+  const d = prof && prof.data;
+  if (!d || !d.upgrade_levels) throw new Error('The export has no active profile data.');
+  const a = newAccount();
+  a.arch_level = parseInt(d.arch_level, 10) || 1;
+  a.current_max_floor = parseInt(d.current_max_floor, 10) || 1;
+  a.asc1_unlocked = !!d.asc1_unlocked;
+  a.asc2_unlocked = !!d.asc2_unlocked;
+  a.geoduck_unlocked = !!d.geoduck_unlocked;
+  a.hades_unlocked = !!d.hades_unlocked;
+  a.starting_speed_pool = parseInt(d.starting_speed_pool, 10) || 0;
+  a.total_infernal_cards = parseInt(d.total_infernal_cards, 10) || 0;
+  a.arch_ability_infernal_bonus_pct = parseFloat(d.arch_ability_infernal_bonus) || 0;
+  a.upgrade_levels = intMap(d.upgrade_levels);
+  a.external_levels = intMap(d.external_levels);
+  a.cards = intMap(d.cards);
+  for (const k of HOLDING_KEYS) a.holdings[k] = parseFloat((d.frags || {})[k]) || 0;
+  const stats = { ...emptyStats(), ...intMap(save.base_stats || d.base_stats) };
+  const warnings = [];
+  const ignored = ignoredExternals(a);
+  if (ignored.length) {
+    warnings.push(`The engine ignores ${ignored.join(', ')}, so rates and times will come out a bit low.`);
+  }
+  return { account: a, stats, warnings, profileName: prof.name || '' };
+}
+
+/** Differences between two accounts' game levels, as readable lines (for the import question). */
+export function accountDiffs(cur, inc, upgradeName) {
+  const out = [];
+  const keys = ['arch_level', 'current_max_floor', 'asc1_unlocked', 'asc2_unlocked'];
+  const labels = { arch_level: 'Arch level', current_max_floor: 'Max floor',
+    asc1_unlocked: 'Ascension 1', asc2_unlocked: 'Ascension 2' };
+  for (const k of keys) if (cur[k] !== inc[k]) out.push(`${labels[k]}: ${cur[k]} → ${inc[k]}`);
+  const ids = new Set([...Object.keys(cur.upgrade_levels), ...Object.keys(inc.upgrade_levels)]);
+  for (const id of [...ids].sort((x, y) => x - y)) {
+    const x = cur.upgrade_levels[id] | 0, y = inc.upgrade_levels[id] | 0;
+    if (x !== y) out.push(`#${id} ${upgradeName(+id)}: ${x} → ${y}`);
+  }
+  const ext = new Set([...Object.keys(cur.external_levels), ...Object.keys(inc.external_levels)]);
+  if ([...ext].some((r) => (cur.external_levels[r] | 0) !== (inc.external_levels[r] | 0))) out.push('Other upgrades (externals) differ');
+  const cards = new Set([...Object.keys(cur.cards), ...Object.keys(inc.cards)]);
+  if ([...cards].some((c) => (cur.cards[c] | 0) !== (inc.cards[c] | 0))) out.push('Cards differ');
+  return out;
+}
+
+/** Copies the imported game levels onto an account, keeping its EXP, holdings and bank. */
+export function adoptLevels(cur, inc) {
+  const keep = { current_exp: cur.current_exp, holdings: cur.holdings, banked_seconds: cur.banked_seconds };
+  const hasHoldings = Object.values(inc.holdings).some((v) => v > 0);
+  return { ...inc, ...keep, holdings: hasHoldings ? inc.holdings : cur.holdings,
+    updated_at: new Date().toISOString() };
+}
+
+/** Guess a goal from a stat split (only a default for the import form). */
+export function guessGoal(stats) {
+  if ((stats.Int | 0) >= Math.max(stats.Str | 0, stats.Agi | 0, stats.Per | 0)) return 'exp';
+  return 'rare';
+}

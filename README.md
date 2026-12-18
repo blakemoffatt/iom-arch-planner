@@ -12,8 +12,12 @@ their license and the upstream commit in `vendor/arch/VERSION`.
 
 ## Layout
 
+- `index.html`, `app/`: the app (UI, saved state, engine worker).
+- `src/`: the model, no DOM: account and builds, game rules, sim core (worker pool, cache,
+  shared-seed comparisons), rates and ranges, export codes.
 - `vendor/arch/`: the upstream engine (`engine.wasm`, `wasm_state_codec.js`, `game_data.js`).
-- `bench/`: step 0 benchmark page (accuracy check against the Python engine, speed per worker count).
+- `test/`: test page checking the app against the Python engine (open `/test/`).
+- `bench/`: engine benchmark (accuracy check, speed per worker count).
 - `tools/`: desktop-only Python scripts, not part of the site.
 
 ## Running locally
@@ -28,4 +32,10 @@ To regenerate the benchmark's reference data from an export (needs a checkout of
 
 ```
 python -I tools/make_bench_data.py <upstream>/public <export.json> 200
+```
+
+To regenerate the test page's reference data (anonymized copies of exports plus Python results):
+
+```
+python -I tools/make_test_data.py <upstream>/public <saves folder> 5000
 ```

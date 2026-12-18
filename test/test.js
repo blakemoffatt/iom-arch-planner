@@ -1,0 +1,138 @@
+// Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
+import { fromOptimizerExport, engineState, accountDiffs, newBuild, unassigned } from '../src/account.js';
+import { upgradeName, expToNext, nextCost, upgradeLock, statBudget } from '../src/gamedata.js';
+import { SimPool, compare, BLOCK } from '../src/sim.js';
+import { sums, rateDiff, reach } from '../src/stats.js';
+import { makeCode, readText } from '../src/codes.js';
+import { buildRates } from '../src/rates.js';
+
+const out = document.getElementById('out');
+let passed = 0, failed = 0;
+function report(ok, name, detail = '') {
+  ok ? passed++ : failed++;
+  const li = document.createElement('li');
+  li.innerHTML = `<span class="${ok ? 'pass' : 'fail'}">${ok ? 'PASS' : 'FAIL'}</span> ${name}${detail ? ` <span class="note">${detail}</span>` : ''}`;
+  out.append(li);
+}
+async function test(name, fn) {
+  try { const r = await fn(); report(r === undefined || r === true || (r && r.ok !== false), name, r && r.detail ? r.detail : ''); }
+  catch (e) { report(false, name, e.message); console.error(e); }
+}
+const sortKeys = (o) => (o && typeof o === 'object' && !Array.isArray(o)
+  ? Object.fromEntries(Object.keys(o).sort().map((k) => [k, sortKeys(o[k])])) : o);
+const json = (o) => JSON.stringify(sortKeys(o));
+const bytesEqual = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const codec = globalThis.IoMWasmStateCodec;
+
+const ref = await fetch('reference.json').then((r) => r.json());
+const N = ref.seeds[1];
+const fixtures = {};
+for (const name of Object.keys(ref.fixtures)) {
+  fixtures[name] = await fetch(`fixtures/${name}.json`).then((r) => r.json());
+}
+const imported = Object.fromEntries(Object.entries(fixtures).map(([k, v]) => [k, fromOptimizerExport(v)]));
+const stateOf = (name) => engineState(imported[name].account, imported[name].stats);
+const pool = new SimPool();
+
+// ---- importer ----
+for (const name of Object.keys(ref.fixtures)) {
+  await test(`Import ${name}: engine input matches Python`, () => {
+    const mine = codec.packPlayerState(stateOf(name));
+    const theirs = codec.packPlayerState(ref.fixtures[name].state);
+    return { ok: bytesEqual(mine, theirs), detail: bytesEqual(mine, theirs) ? '484 bytes identical' : `${json(stateOf(name))} vs ${json(ref.fixtures[name].state)}` };
+  });
+}
+await test('Stale profile stats: top-level base_stats are used', () => {
+  const s = imported.lvl26_rare_stale_profile_stats.stats;
+  return { ok: s.Str === 11 && s.Agi === 10 && s.Per === 4 && s.Luck === 1, detail: JSON.stringify(s) };
+});
+await test('EXP and rare exports from the same day share one account (no level question)', () => {
+  const d = accountDiffs(imported.lvl30_exp.account, imported.lvl30_rare.account, upgradeName);
+  return { ok: d.length === 0, detail: d.join('; ') || 'no differences' };
+});
+await test('Level 26 vs level 30 export: differences are listed', () => {
+  const d = accountDiffs(imported.lvl26_exp_validation_a.account, imported.lvl30_exp.account, upgradeName);
+  return { ok: d.some((x) => x.startsWith('Arch level: 26 → 30')) && d.some((x) => x.includes('#9 ')), detail: d.join('; ') };
+});
+await test('Stat budget and unassigned points', () => {
+  const a = imported.lvl30_exp.account;
+  const b = newBuild('t', 'exp', imported.lvl30_exp.stats, a);
+  return { ok: statBudget(a) === 30 && unassigned(a, b) === 0, detail: `budget ${statBudget(a)}, unassigned ${unassigned(a, b)}` };
+});
+await test('EXP per level (HANDOFF 3.3: 1,374 / 1,648 / 1,978 / 2,849)', () => {
+  const v = [26, 27, 28, 30].map((l) => Math.round(expToNext(l)));
+  return { ok: json(v) === json([1374, 1648, 1978, 2849]), detail: v.join(', ') };
+});
+await test('Costs: #15 level 6 is 7.46 Rare; #18 needs floor 7; #12 not buyable pre-Asc', () => {
+  const a = { ...imported.lvl30_exp.account };
+  const c15 = nextCost(15, a);
+  const lock12 = upgradeLock(12, a);
+  const lock18 = upgradeLock(18, { ...a, current_max_floor: 6 });
+  return { ok: c15.amount === 7.46 && c15.currency === 'rare' && lock12 === 'Ascension 1' && lock18 === 'max floor 7',
+    detail: `#15 ${c15.amount} ${c15.currency}; #12 ${lock12}; #18 at floor 6: ${lock18}` };
+});
+
+// ---- sim core ----
+for (const name of Object.keys(ref.fixtures)) {
+  await test(`Sim ${name}: totals over seeds 1..${N} equal Python exactly`, async () => {
+    const rows = await pool.rows(pool.prepare(stateOf(name)), N);
+    const s = sums(rows, N);
+    const r = ref.fixtures[name].sums;
+    const bad = s.map((x, i) => (x === r[i] ? null : `${ref.columns[i]} ${x} vs ${r[i]}`)).filter(Boolean);
+    const rc = reach(rows, ref.fixtures[name].reach_target_floor, N).count;
+    if (rc !== ref.fixtures[name].reach_count) bad.push(`reach ${rc} vs ${ref.fixtures[name].reach_count}`);
+    return { ok: !bad.length, detail: bad.join('; ') || `EXP/s ${(s[1] / s[0]).toFixed(5)}` };
+  });
+}
+for (const p of ref.pairs) {
+  await test(`Paired difference: ${p.label}`, async () => {
+    const base = stateOf(p.fixture);
+    const cand = JSON.parse(JSON.stringify(base));
+    if (p.change.upgrade) { const [u, d] = p.change.upgrade; cand.upgrade_levels[u] = (cand.upgrade_levels[u] | 0) + d; }
+    if (p.change.stat) { const [s, d] = p.change.stat; cand.base_stats[s] += d; }
+    const [b, c] = await Promise.all([pool.rows(pool.prepare(base), N), pool.rows(pool.prepare(cand), N)]);
+    const r = rateDiff(b, c, p.column, N);
+    const relSe = Math.abs(r.se - p.se) / p.se;
+    return { ok: r.diff === p.diff && relSe < 1e-12,
+      detail: `${(r.diff / r.base * 100).toFixed(3)}% ± ${(r.half95 / r.base * 100).toFixed(3)}% (Python ${(p.diff / p.base * 100).toFixed(3)}% ± ${(p.half95 / p.base * 100).toFixed(3)}%)` };
+  });
+}
+await test('Cache: same state again is served without new runs', async () => {
+  const before = pool.runs;
+  await pool.rows(pool.prepare(stateOf('lvl30_exp')), N);
+  return { ok: pool.runs === before, detail: `${pool.cache.size} blocks cached` };
+});
+await test('Adaptive compare: stops early on a clear gain, agrees with a direct calculation', async () => {
+  const base = stateOf('lvl30_exp');
+  const cand = JSON.parse(JSON.stringify(base)); cand.upgrade_levels[9] += 1;
+  const zero = JSON.parse(JSON.stringify(base)); zero.upgrade_levels[10] += 1;   // Armor Pen: expected ~0
+  const [r1, r2] = await compare(pool, base, [{ key: 'fd', state: cand }, { key: 'ap', state: zero }],
+    { type: 'rate', col: 1 }, { minSeeds: 2000, maxSeeds: 10000 });
+  const [b, c] = await Promise.all([pool.rows(pool.prepare(base), r1.n), pool.rows(pool.prepare(cand), r1.n)]);
+  const direct = rateDiff(b, c, 1, r1.n);
+  return { ok: r1.status === 'clear' && r1.diff === direct.diff && r1.n % BLOCK === 0 && r2.n >= r1.n,
+    detail: `Flat Damage: ${r1.status} after ${r1.n} seeds; Armor Pen: ${r2.status} after ${r2.n} seeds, ${(r2.diff / r2.base * 100).toFixed(3)}%` };
+});
+await test('Validation row A: level 26 → 27 from 200 EXP ≈ 18,513 s actual (18,600 predicted)', async () => {
+  const a = { ...imported.lvl26_exp_validation_a.account, current_exp: 200 };
+  const r = await buildRates(pool, a, { stats: imported.lvl26_exp_validation_a.stats }, 20000);
+  const s = r.nextLevel.seconds;
+  return { ok: Math.abs(s - 18600) / 18600 < 0.03, detail: `${Math.round(s).toLocaleString()} s (EXP/s ${r.xp.value.toFixed(5)})` };
+});
+
+// ---- codes ----
+await test('Export code round trip', async () => {
+  const data = { app: 'arch-planner', version: 1, account: imported.lvl30_exp.account,
+    builds: [newBuild('EXP build', 'exp', imported.lvl30_exp.stats, imported.lvl30_exp.account)], settings: {}, log: [] };
+  const code = await makeCode(data);
+  const back = await readText('  ' + code.slice(0, 40) + '\n' + code.slice(40) + '\n');
+  return { ok: back.kind === 'planner' && json(back.data) === json(data), detail: `${code.slice(0, 6)} code, ${code.length} characters` };
+});
+await test('Pasted Arch optimizer JSON is recognized', async () => {
+  const back = await readText(JSON.stringify(fixtures.lvl30_rare));
+  return back.kind === 'optimizer';
+});
+
+document.getElementById('summary').innerHTML = failed
+  ? `<span class="fail">${failed} failed</span>, ${passed} passed`
+  : `<span class="pass">All ${passed} passed</span> (${pool.size} workers, ${pool.runs.toLocaleString()} runs)`;
