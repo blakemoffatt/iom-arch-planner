@@ -45,3 +45,8 @@ To regenerate the results log's two validation rows (`data/validation.json`, eng
 ```
 python -I tools/make_validation_log.py <upstream>/public <saves folder>
 ```
+
+## Releasing
+
+Change the id in `app/version.js` with every release. `sw.js` makes every load check the
+server for new files, and an open page that sees a new id reloads itself when nothing is running.

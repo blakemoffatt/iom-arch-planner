@@ -29,7 +29,7 @@ header h1 { font-size: 1.3rem; margin: 0; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
   background: none; color: var(--muted); border: 0; border-bottom: 3px solid transparent;
-  border-radius: 0; padding: 8px 12px; font-weight: 700; width: auto; flex: none;
+  border-radius: 0; padding: 8px 10px; font-weight: 700; width: auto; flex: none; margin: 0;
 }
 .tab.on { color: var(--fg); border-bottom-color: var(--accent); }
 
@@ -91,13 +91,19 @@ textarea { font: 12px/1.4 ui-monospace, Menlo, monospace; margin-top: 8px; resiz
 .chip-accent { background: var(--accent-soft); color: var(--accent); }
 .chip-bad { background: var(--warn-bg); color: var(--bad); }
 
-.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 14px; margin: 12px 0; }
-.stat { display: flex; align-items: center; gap: 8px; }
-.stat-name { width: 3em; font-weight: 700; }
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px 20px; margin: 12px 0; }
+.stat { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.stat-name { font-weight: 700; min-width: 0; }
+.stepper { display: flex; align-items: center; gap: 6px; flex: none; }
+.stepper .step { width: 34px; height: 34px; }
+input.step-in { width: 3.6em; padding: 6px 4px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pm { white-space: nowrap; }
 .stat-val { min-width: 2.2em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .rates { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
-.rate { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: .95rem; }
+.rate { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 4px 0; font-size: .95rem; }
+.rate > span:first-child { min-width: 0; }
+.rate .num { white-space: nowrap; }
 .rate.hl { font-weight: 700; }
 .num { font-variant-numeric: tabular-nums; text-align: right; }
 
@@ -135,7 +141,7 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .stale { opacity: .6; }
 .holdings .field > span:first-child { font-size: .8rem; }
 .rank-row {
-  display: grid; grid-template-columns: 1fr auto auto; gap: 4px 10px; align-items: center;
+  display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center;
   padding: 10px 0; border-bottom: 1px solid var(--line);
 }
 .rank-row:last-child { border-bottom: 0; }
@@ -144,6 +150,8 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .rank-gain { text-align: right; min-width: 5.5em; }
 .rank-row .small-btn { margin: 0; flex: none; }
 .rank-ahead { grid-column: 1 / -1; color: var(--muted); }
+.rank-ctl { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.rank-ctl .link { margin-right: auto; padding-left: 0; }
 .rank-ahead .link { font-size: inherit; padding: 2px 4px; }
 
 /* Plan */

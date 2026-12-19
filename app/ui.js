@@ -16,6 +16,7 @@ import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { plan as runPlanner } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { optimize, evenSplit } from '../src/optimize.js';
+import { startUpdates, restoredTab } from './update.js';
 import { LOG_KEYS, startSnapshot, purchasesSince, finishEntry, quickEntry, predict, summarize } from '../src/log.js';
 
 // ---- small helpers ------------------------------------------------------------------------
@@ -40,7 +41,7 @@ const put = (el, ...kids) => el.replaceChildren(...kids.flat(Infinity).filter((k
 const fmt = (n, d = 0) => (Number.isFinite(n)
   ? n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '–');
 /** Significant-figures style for small rates. */
-const sig = (n, s = 4) => {
+const sig = (n, s = 3) => {
   if (!Number.isFinite(n)) return '–';
   if (n === 0) return '0';
   const d = Math.max(0, s - 1 - Math.floor(Math.log10(Math.abs(n))));
@@ -50,10 +51,35 @@ const sig = (n, s = 4) => {
 const secs = (s) => (Number.isFinite(s) ? `${fmt(s)} s` : '–');
 const pct = (p, d = 1) => `${fmt(p * 100, d)}%`;
 const cost = (c) => (c ? `${c.currency === 'gems' ? fmt(c.amount) : fmt(c.amount, 2)} ${CURRENCY_LABELS[c.currency]}` : '');
+/** A ± range as a share of the value: compact, and comparable across very different sizes. */
+const relRange = (half, value) => {
+  if (!(value > 0) || !Number.isFinite(half)) return null;
+  const r = half / value * 100;
+  return `${r < 1 ? fmt(r, 1) : fmt(r)}%`;
+};
+
+/** − [number] + for a whole number. Typing sets it directly; the buttons step by 1. */
+function stepper(value, onSet, { min = 0, max = Infinity, label = '' } = {}) {
+  const clamp = (v) => Math.min(max, Math.max(min, v));
+  return h('div', { class: 'stepper' },
+    h('button', { class: 'step', type: 'button', 'aria-label': `${label} minus one`, disabled: value <= min, onclick: () => onSet(clamp(value - 1)) }, '−'),
+    h('input', { type: 'number', inputmode: 'numeric', class: 'step-in', value, min, max: Number.isFinite(max) ? max : null,
+      'aria-label': label, onchange: (e) => {
+        const v = parseInt(e.target.value, 10);
+        if (Number.isFinite(v) && clamp(v) !== value) onSet(clamp(v)); else e.target.value = value;
+      } }),
+    h('button', { class: 'step', type: 'button', 'aria-label': `${label} plus one`, disabled: value >= max, onclick: () => onSet(clamp(value + 1)) }, '+'));
+}
+
+// Tapping a box selects what's in it, so typing replaces it.
+document.addEventListener('focusin', (e) => {
+  const el = e.target;
+  if (el instanceof HTMLInputElement && ['number', 'text'].includes(el.type)) setTimeout(() => { try { el.select(); } catch { /* */ } }, 0);
+});
 
 // ---- UI state (not saved) -------------------------------------------------------------------
 const ui = {
-  tab: null,
+  tab: restoredTab(),
   rates: new Map(),     // state hash + seeds -> rates result
   ratesEls: new Map(),  // build id -> element to fill
   lastShown: new Map(), // build id -> last rates shown (kept on screen while updating)
@@ -110,7 +136,7 @@ function dialog(title, body, buttons) {
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['plan', 'Plan'], ['upgrades', 'Upgrades'], ['builds', 'Builds'], ['log', 'Log'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
+    ? [['upgrades', 'Upgrades'], ['builds', 'Builds'], ['plan', 'Plan'], ['log', 'Log'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
     : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
 }
 
@@ -450,8 +476,8 @@ function optimizePanel(a, b) {
 function buildCard(a, b) {
   const caps = statCaps(a), left = unassigned(a, b), over = overCap(a, b);
   const shown = STATS.filter((s) => caps[s] > 0 || b.stats[s]);
-  const setStat = (s, delta) => change(`${b.name}: ${s} ${delta > 0 ? '+' : '−'}1`,
-    (d) => { d.builds.find((x) => x.id === b.id).stats[s] += delta; }, { quiet: true });
+  const setStat = (s, v) => change(`${b.name}: ${s} ${v}`,
+    (d) => { d.builds.find((x) => x.id === b.id).stats[s] = v; }, { quiet: true });
   const ratesEl = h('div', { class: 'rates' });
   ui.ratesEls.set(b.id, ratesEl);
   fillRates(b, ratesEl);
@@ -459,18 +485,15 @@ function buildCard(a, b) {
   return h('section', { class: 'card' },
     h('div', { class: 'card-head' },
       h('div', {}, h('h2', {}, b.name),
-        h('p', { class: 'muted small' }, `Goal: ${GOALS[b.goal]?.label || b.goal}`,
+        h('p', { class: 'muted small' }, `${GOALS[b.goal]?.label || b.goal}`,
           b.made_at_level && b.made_at_level !== a.arch_level ? ` · made at level ${b.made_at_level}` : '')),
       left !== 0 ? h('span', { class: 'chip ' + (left > 0 ? 'chip-accent' : 'chip-bad') },
         left > 0 ? `${left} point${left > 1 ? 's' : ''} to place` : `${-left} over budget`) : null),
     b.reoptimize ? h('p', { class: 'warn small' }, 'Re-optimize suggested: you’ve levelled up since this split was made.') : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.join(', ')}`) : null,
     h('div', { class: 'stats' }, shown.map((s) => h('div', { class: 'stat' },
-      h('span', { class: 'stat-name', title: STAT_LABELS[s] }, s),
-      h('button', { class: 'step', 'aria-label': `${s} minus`, disabled: !(b.stats[s] > 0), onclick: () => setStat(s, -1) }, '−'),
-      h('span', { class: 'stat-val' }, b.stats[s] | 0),
-      h('button', { class: 'step', 'aria-label': `${s} plus`, disabled: left <= 0 || b.stats[s] >= caps[s], onclick: () => setStat(s, 1) }, '+'),
-      h('span', { class: 'muted tiny' }, `/${caps[s]}`)))),
+      h('span', { class: 'stat-name' }, STAT_LABELS[s], h('span', { class: 'muted tiny' }, ` max ${caps[s]}`)),
+      stepper(b.stats[s] | 0, (v) => setStat(s, v), { max: caps[s], label: STAT_LABELS[s] })))),
     ratesEl,
     optimizePanel(a, b),
     h('div', { class: 'row wrap actions' },
@@ -503,18 +526,18 @@ function fillRates(b, el) {
   if (r) ui.lastShown.set(b.id, r);
   const goal = b.goal;
   const line = (label, value, range, hl) => h('div', { class: 'rate' + (hl ? ' hl' : '') },
-    h('span', {}, label), h('span', { class: 'num' }, value, range ? h('span', { class: 'muted tiny' }, ` ±${range}`) : null));
+    h('span', {}, label), h('span', { class: 'num' }, value, range ? h('span', { class: 'muted tiny pm' }, ` ±${range}`) : null));
+  const rate = (q) => [sig(q.value), relRange(q.half95, q.value)];
   const nl = show.nextLevel;
   put(el, 
     r ? null : h('p', { class: 'muted tiny' }, 'Updating…'),
-    line('EXP per banked second', sig(show.xp.value), sig(show.xp.half95, 2), goal === 'exp'),
+    line('EXP per banked second', ...rate(show.xp), goal === 'exp'),
     line(`Level ${a.arch_level + 1} in (banked)`, nl.need > 0 ? secs(nl.seconds) : 'ready', null, goal === 'exp'),
-    nl.need > 0 ? h('p', { class: 'muted tiny right' }, `${fmt(nl.need)} EXP to go · range ${secs(nl.low)} to ${secs(nl.high)}`) : null,
-    line('Common per banked hour', sig(show.com.value), sig(show.com.half95, 2), goal === 'com'),
-    line('Rare per banked hour', sig(show.rare.value), sig(show.rare.half95, 2), goal === 'rare'),
-    line('Epic per banked hour', sig(show.epic.value), sig(show.epic.half95, 2), goal === 'epic'),
-    line(`Runs reaching floor ${show.reach.floor}`, pct(show.reach.value, show.reach.value < 0.1 ? 2 : 1),
-      pct(show.reach.half95, 2), goal === 'floor'),
+    nl.need > 0 ? h('p', { class: 'muted tiny right' }, `${fmt(nl.need)} EXP to go · ${secs(nl.low)} to ${secs(nl.high)}`) : null,
+    line('Common per banked hour', ...rate(show.com), goal === 'com'),
+    line('Rare per banked hour', ...rate(show.rare), goal === 'rare'),
+    line('Epic per banked hour', ...rate(show.epic), goal === 'epic'),
+    line(`Runs reaching floor ${show.reach.floor}`, pct(show.reach.value), show.reach.value > 0 ? `${fmt(show.reach.half95 * 100, 1)} pts` : null, goal === 'floor'),
     line('Average run · highest floor', `${fmt(show.runSeconds, 1)} s · ${fmt(show.avgFloor, 2)}`));
 }
 
@@ -597,14 +620,14 @@ function waitFor(c, a, rates) {
 }
 
 function gainText(r, metric) {
-  if (metric.type === 'reach') return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 3)} pts`;
+  if (metric.type === 'reach') return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 2)} pts`;
   if (r.relative) return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 2)}%`;
   return `${r.gain >= 0 ? '+' : '−'}${sig(Math.abs(r.gain) * 3600, 3)}/h`;
 }
 function rangeText(r, metric) {
-  if (metric.type === 'reach') return `±${fmt(r.half95 * 100, 3)}`;
+  if (metric.type === 'reach') return `±${fmt(r.half95 * 100, 2)}`;
   if (r.relative) return `±${fmt(r.half95 * 100, 2)}`;
-  return `±${sig(r.half95 * 3600, 2)}`;
+  return `±${sig(r.half95 * 3600, 1)}`;
 }
 function verdict(r) {
   if (r.clearLoss) return h('span', { class: 'chip chip-bad' }, 'worse');
@@ -656,8 +679,12 @@ function rankRow(row, ctx) {
       h('div', { class: row.clearGain ? 'strong' : '' }, gainText(row, metric)),
       h('div', { class: 'muted tiny' }, rangeText(row, metric))),
     isStat
-      ? (ctx.unassigned > 0 ? h('button', { class: 'secondary small-btn', onclick: () => placed(row, b) }, 'Placed') : null)
-      : h('button', { class: 'secondary small-btn', onclick: () => bought(row) }, 'Bought'),
+      ? (ctx.unassigned > 0 ? h('div', { class: 'rank-ctl' }, h('button', { class: 'secondary small-btn', onclick: () => placed(row, b) }, 'Placed')) : null)
+      : h('div', { class: 'rank-ctl' },
+        h('button', { class: 'link small', title: 'Bought in game: raise the level and take the cost out of your fragments', onclick: () => bought(row) }, 'Bought'),
+        h('span', { class: 'muted tiny' }, 'Level'),
+        stepper(row.from, (v) => setAcc(`#${row.id} level ${v}`, (x) => { x.upgrade_levels[row.id] = v; }),
+          { max: upgradeCap(row.id, a), label: row.name })),
     look.length ? h('div', { class: 'rank-ahead tiny' }, look.map((x) => h('div', {},
       `+${x.levels} levels (${x.from}→${x.to}): ${gainText(x, metric)} ${rangeText(x, metric)} for ${cost(x.cost)}, better per ${CURRENCY_LABELS[x.cost.currency]} than +1 `,
       h('button', { class: 'link', onclick: () => bought(x) }, `Bought +${x.levels}`)))) : null);
@@ -718,7 +745,7 @@ function rankTab() {
         ' The ± is its 95% range. Every option runs on the same simulated runs as your build, so luck cancels out.'),
       h('p', { class: 'small' }, '“Unclear” means it couldn’t be told apart from no change within the run limit. “Negligible” means it’s too small to matter next to the best option in that currency.'),
       h('p', { class: 'small' }, 'Where +1 isn’t a clear gain, +2 and +3 levels are checked too (some upgrades, like Flat Damage, only pay off at a breakpoint). They’re listed under the row when they’re better per unit spent.'),
-      h('p', { class: 'small' }, 'Tap Bought after buying in game: it raises the level and takes the cost out of your holdings. Then the list updates. Undo is in the message at the bottom.'))];
+      h('p', { class: 'small' }, 'After buying in game, tap Bought: it raises the level and takes the cost out of your fragments. To change a level without touching your fragments, use the Level box. Undo is in the message at the bottom.'))];
 }
 
 // ---- Plan (run planner) --------------------------------------------------------------------
@@ -1043,10 +1070,10 @@ const setAcc = (label, fn) => change(label, (d) => { fn(d.account); d.account.up
 function accountTab() {
   const a = D().account;
   const need = expToNext(a.arch_level);
-  const levelUp = (delta) => change(delta > 0 ? `Level ${a.arch_level + 1}` : `Level ${a.arch_level - 1}`, (d) => {
-    d.account.arch_level = Math.max(1, d.account.arch_level + delta);
-    if (delta > 0) for (const b of d.builds) b.reoptimize = true;
-  });
+  const setLevel = (v) => change(`Level ${v}`, (d) => {
+    if (v > d.account.arch_level) for (const b of d.builds) b.reoptimize = true;
+    d.account.arch_level = v;
+  }, { quiet: true });
   const usedCurrencies = new Set(UPGRADE_IDS.filter((id) => !upgradeLock(id, a))
     .map((id) => UPGRADE_COST_DATA[id].currency || 'com'));
   const holdingKeys = HOLDING_KEYS.filter((k) => ['com', 'rare', 'epic', 'gems'].includes(k)
@@ -1055,10 +1082,7 @@ function accountTab() {
   return [
     h('section', { class: 'card' }, h('h2', {}, 'Progress'),
       h('div', { class: 'field' }, h('span', {}, 'Arch level'),
-        h('div', { class: 'row' },
-          h('button', { class: 'step', onclick: () => levelUp(-1), disabled: a.arch_level <= 1 }, '−'),
-          h('span', { class: 'big' }, a.arch_level),
-          h('button', { class: 'step', onclick: () => levelUp(1) }, '+')),
+        stepper(a.arch_level, setLevel, { min: 1, max: 999, label: 'Arch level' }),
         h('span', { class: 'muted tiny' }, `Stat points: ${statBudget(a)}`)),
       numberField('Current EXP', a.current_exp, (v) => setAcc('EXP', (x) => { x.current_exp = v; }),
         { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` }),
@@ -1096,17 +1120,15 @@ function upgradesCard(a) {
     const lock = upgradeLock(id, a);
     if (lock && !(a.upgrade_levels[id] > 0)) locked.push([id, lock]); else open.push(id);
   }
-  const setLvl = (id, v) => setAcc(`#${id} level`, (x) => { x.upgrade_levels[id] = v; });
+  const setLvl = (id, v) => setAcc(`#${id} level ${v}`, (x) => { x.upgrade_levels[id] = v; });
   return h('section', { class: 'card' }, h('h2', {}, 'Upgrades'),
-    h('p', { class: 'muted small' }, 'Your current levels. Buying from the planner will update these for you later; for now, adjust them here.'),
+    h('p', { class: 'muted small' }, 'Your current levels. Changing them here doesn’t touch your fragments.'),
     h('div', { class: 'upgrades' }, open.map((id) => {
       const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
       return h('div', { class: 'upg' },
         h('div', { class: 'upg-name' }, h('span', { class: 'muted' }, `#${id} `), upgradeName(id),
-          h('div', { class: 'muted tiny' }, nc ? `Next: ${cost(nc)}` : 'Maxed')),
-        h('button', { class: 'step', disabled: lvl <= 0, onclick: () => setLvl(id, lvl - 1) }, '−'),
-        h('span', { class: 'stat-val' }, lvl, h('span', { class: 'muted tiny' }, `/${cap}`)),
-        h('button', { class: 'step', disabled: lvl >= cap, onclick: () => setLvl(id, lvl + 1) }, '+'));
+          h('div', { class: 'muted tiny' }, `max ${cap} · `, nc ? `next ${cost(nc)}` : 'maxed')),
+        stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id) }));
     })),
     locked.length ? details('acc-locked', `Locked upgrades (${locked.length})`,
       h('ul', { class: 'small muted' }, locked.map(([id, why]) => h('li', {}, `#${id} ${upgradeName(id)}: ${why}`)))) : null);
@@ -1169,7 +1191,7 @@ function helpTab() {
 
 // ---- render --------------------------------------------------------------------------------
 export function render() {
-  if (!ui.tab || !tabs().some(([id]) => id === ui.tab)) ui.tab = D().account ? 'plan' : 'setup';
+  if (!ui.tab || !tabs().some(([id]) => id === ui.tab)) ui.tab = D().account ? 'upgrades' : 'setup';
   const y = window.scrollY;
   ui.ratesEls.clear();
   const body = { setup: setupTab, plan: planTab, log: logTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
@@ -1188,3 +1210,7 @@ export function render() {
 
 store.subscribe(() => render());
 render();
+startUpdates({
+  isBusy: () => !!(planState.running || cmpState.running || optState.running || rank.running),
+  getTab: () => ui.tab,
+});
