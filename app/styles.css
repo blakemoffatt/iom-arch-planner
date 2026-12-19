@@ -172,3 +172,16 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .opt .row { margin-top: 6px; }
 .progress { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 8px 0; }
 .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }
+
+/* Results log */
+.log-entry { padding: 10px 0; border-top: 1px solid var(--line); }
+.log-entry:first-of-type { border-top: 0; }
+.log-entry .row { gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.log-entry p { margin: 2px 0; }
+.log-line { display: grid; grid-template-columns: 5em 1fr 1.4fr 4.5em; gap: 8px; padding: 2px 0; font-size: .92rem; }
+.log-line .num { text-align: right; }
+.log-line.head { font-size: .75rem; color: var(--muted); }
+.log-line.head span:not(:first-child) { text-align: right; }
+.log-line .strong { font-weight: 700; }
+.log-entry .small-btn { margin-top: 6px; }
+.note-input { width: 100%; margin: 6px 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--fg); font: inherit; }

@@ -39,3 +39,9 @@ To regenerate the test page's reference data (anonymized copies of exports plus 
 ```
 python -I tools/make_test_data.py <upstream>/public <saves folder> 5000
 ```
+
+To regenerate the results log's two validation rows (`data/validation.json`, engine states only):
+
+```
+python -I tools/make_validation_log.py <upstream>/public <saves folder>
+```

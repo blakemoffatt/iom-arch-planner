@@ -16,6 +16,7 @@ import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { plan as runPlanner } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { optimize, evenSplit } from '../src/optimize.js';
+import { LOG_KEYS, startSnapshot, purchasesSince, finishEntry, quickEntry, predict, summarize } from '../src/log.js';
 
 // ---- small helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
@@ -109,7 +110,7 @@ function dialog(title, body, buttons) {
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['plan', 'Plan'], ['upgrades', 'Upgrades'], ['builds', 'Builds'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
+    ? [['plan', 'Plan'], ['upgrades', 'Upgrades'], ['builds', 'Builds'], ['log', 'Log'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
     : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
 }
 
@@ -878,6 +879,148 @@ function planTab() {
   return out;
 }
 
+// ---- Results log -----------------------------------------------------------------------------
+const logPreds = new Map();   // entry id → prediction (or 'pending')
+let logSeeding = false;
+
+async function seedLog() {
+  if (logSeeding) return;
+  logSeeding = true;
+  try {
+    const rows = await fetch(new URL('../data/validation.json', import.meta.url)).then((r) => r.json());
+    change('Added the validation rows', (d) => {
+      const have = new Set(d.log.map((e) => e.id));
+      d.log.push(...rows.filter((e) => !have.has(e.id)));
+      d.settings.logSeeded = true;
+    }, { quiet: true });
+  } catch (e) { toast(`Couldn’t load the validation rows: ${e.message}`); }
+  logSeeding = false;
+}
+
+function queuePredictions() {
+  const n = D().settings.rateSeeds;
+  for (const e of D().log) {
+    const k = `${e.id}|${n}`;
+    if (logPreds.has(k)) continue;
+    logPreds.set(k, 'pending');
+    predict(getPool(), e, n).then((p) => { logPreds.set(k, p); if (ui.tab === 'log') render(); })
+      .catch((err) => { logPreds.set(k, { error: err.message }); if (ui.tab === 'log') render(); });
+  }
+}
+const predOf = (e) => { const p = logPreds.get(`${e.id}|${D().settings.rateSeeds}`); return p && p !== 'pending' && !p.error ? p : null; };
+
+const LOG_LABEL = { xp: 'EXP', com: 'Common', rare: 'Rare', epic: 'Epic' };
+const ratioText = (r) => (r == null ? '–' : `${fmt(r * 100, 1)}%`);
+
+function trackCard(a, d) {
+  const open = d.logOpen;
+  if (!open) {
+    const b = activeBuild();
+    return h('section', { class: 'card' }, h('h2', {}, 'Track a bank'),
+      h('p', { class: 'muted small' }, 'Before you spend banked time, enter your banked seconds, EXP and fragments (Plan tab), then start. When you’re done, enter where you ended up. Tap Bought on the Plan or Upgrades tab as you buy, so purchases are counted.'),
+      h('label', { class: 'field' }, h('span', {}, 'Build you’ll run'),
+        h('select', { onchange: (e) => change('Switched build', (dd) => { dd.activeBuildId = e.target.value; }, { quiet: true }) },
+          d.builds.map((x) => h('option', { value: x.id, selected: b && x.id === b.id }, x.name)))),
+      h('button', { disabled: !b || !(a.banked_seconds > 0), onclick: () => change(`Started tracking ${b.name}`, (dd) => { dd.logOpen = startSnapshot(dd.account, b); }) },
+        a.banked_seconds > 0 ? `Start with ${secs(a.banked_seconds)} banked` : 'Enter banked seconds on the Plan tab first'));
+  }
+  const b = d.builds.find((x) => x.id === open.buildId);
+  const end = { banked: a.banked_seconds, level: a.arch_level, exp: a.current_exp || 0,
+    holdings: { com: a.holdings.com || 0, rare: a.holdings.rare || 0, epic: a.holdings.epic || 0 } };
+  const bought = purchasesSince(open, a);
+  const num = (label, val, set, opts) => numberField(label, val, set, opts);
+  const form = h('div', {},
+    h('div', { class: 'grid2' },
+      num('Banked seconds left', end.banked, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
+      num('Level now', end.level, (v) => setAcc('Level', (x) => { x.arch_level = v; }))),
+    h('div', { class: 'grid2' },
+      num('EXP now', end.exp, (v) => setAcc('EXP', (x) => { x.current_exp = v; }), { decimals: true, help: `of ${fmt(expToNext(end.level))}` })),
+    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic'].map((k) => num(`${CURRENCY_LABELS[k]} now`, end.holdings[k],
+      (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: true, step: 0.01 }))));
+  const noteEl = h('input', { type: 'text', placeholder: 'Note (optional)', class: 'note-input' });
+  return h('section', { class: 'card' }, h('h2', {}, 'Tracking a bank'),
+    h('p', { class: 'small' }, `${open.build} since ${new Date(open.date).toLocaleString()} · started with ${secs(open.banked)} banked, level ${open.level}, ${fmt(open.exp)} EXP, `
+      + ['com', 'rare', 'epic'].map((k) => `${fmt(open.holdings[k], 2)} ${CURRENCY_LABELS[k]}`).join(', ')),
+    h('p', { class: 'muted small' }, 'When you’ve finished, enter where you are now (these also update your account). A fragment you leave unchanged isn’t counted.'),
+    form,
+    h('p', { class: 'small' }, bought.length ? `Bought: ${bought.map((p) => `#${p.id} ${upgradeName(p.id)} ${p.from}→${p.to}${p.cost ? ` (${cost(p.cost)})` : ''}`).join(', ')}` : 'No purchases marked since you started.'),
+    noteEl,
+    h('div', { class: 'row wrap' },
+      h('button', { disabled: !(open.banked - end.banked > 0), onclick: () => {
+        const entry = finishEntry(open, a, b || { name: open.build, stats: open.stats }, end, noteEl.value.trim());
+        change('Saved a result', (dd) => { dd.log.push(entry); dd.logOpen = null; });
+      } }, open.banked - end.banked > 0 ? `Save result (${secs(open.banked - end.banked)} used)` : 'Lower your banked seconds to save'),
+      h('button', { class: 'secondary', onclick: () => change('Stopped tracking', (dd) => { dd.logOpen = null; }) }, 'Discard')));
+}
+
+function quickForm(a, d) {
+  const b = activeBuild();
+  const v = { seconds: 0, startLevel: a.arch_level, startExp: 0, endLevel: a.arch_level, endExp: 0, com: null, rare: null, epic: null };
+  const f = (label, k, opts = {}) => h('label', { class: 'field' }, h('span', {}, label),
+    h('input', { type: 'number', inputmode: opts.decimals ? 'decimal' : 'numeric', value: v[k] ?? '', placeholder: opts.placeholder || '', step: opts.decimals ? 0.01 : 1, min: 0,
+      oninput: (e) => { const x = parseFloat(e.target.value); v[k] = Number.isFinite(x) ? x : (opts.nullable ? null : 0); } }));
+  let buildId = b && b.id;
+  return details('log-quick', 'Add a past result',
+    h('p', { class: 'muted small' }, 'Predicted with your account and the build as they are now, so use this for a bank without purchases.'),
+    h('label', { class: 'field' }, h('span', {}, 'Build'),
+      h('select', { onchange: (e) => { buildId = e.target.value; } }, d.builds.map((x) => h('option', { value: x.id, selected: x.id === buildId }, x.name)))),
+    h('div', { class: 'grid2' }, f('Banked seconds used', 'seconds')),
+    h('div', { class: 'grid2' }, f('Level at start', 'startLevel'), f('EXP at start', 'startExp', { decimals: true })),
+    h('div', { class: 'grid2' }, f('Level at end', 'endLevel'), f('EXP at end', 'endExp', { decimals: true })),
+    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic'].map((k) => f(`${CURRENCY_LABELS[k]} earned`, k, { decimals: true, nullable: true, placeholder: 'skip' }))),
+    h('button', { class: 'secondary', onclick: () => {
+      const bb = d.builds.find((x) => x.id === buildId);
+      if (!bb || !(v.seconds > 0)) { toast('Enter the banked seconds used.'); return; }
+      const entry = quickEntry(D().account, bb, v);
+      if (!(entry.earned.xp >= 0)) { toast('The end is before the start.'); return; }
+      change('Added a result', (dd) => { dd.log.push(entry); });
+    } }, 'Add result'));
+}
+
+function entryCard(e, p) {
+  const head = e.kind === 'level' ? `Level ${e.start.level} → ${e.end.level}` : `${fmt(e.earned.xp)} EXP`;
+  const rows = LOG_KEYS.filter((k) => e.earned[k] != null).map((k) => {
+    const q = p && p[k];
+    const pred = !q ? '…' : q.high - q.low > q.value * 0.002
+      ? `${fmt(q.low, k === 'xp' ? 0 : 2)}–${fmt(q.high, k === 'xp' ? 0 : 2)}` : fmt(q.value, k === 'xp' ? 0 : 2);
+    return h('div', { class: 'log-line' },
+      h('span', {}, LOG_LABEL[k]),
+      h('span', { class: 'num' }, fmt(e.earned[k], k === 'xp' ? 0 : 2)),
+      h('span', { class: 'num muted' }, pred),
+      h('span', { class: 'num strong' }, q ? ratioText(q.ratio) : ''));
+  });
+  return h('div', { class: 'log-entry' },
+    h('div', { class: 'row' }, h('strong', {}, head), h('span', { class: 'muted small' }, ` · ${e.build}`),
+      e.seeded ? h('span', { class: 'chip chip-muted' }, 'validation') : null),
+    h('p', { class: 'muted tiny' }, `${e.date} · ${secs(e.seconds)} used`
+      + (e.purchases.length ? ` · bought ${e.purchases.map((x) => `#${x.id} ${x.from}→${x.to}`).join(', ')}` : '')
+      + (p && p.secondsForExp && e.kind === 'level' ? ` · engine: ${secs(p.secondsForExp)} for that EXP` : '')),
+    e.note ? h('p', { class: 'muted tiny' }, e.note) : null,
+    h('div', { class: 'log-line head' }, h('span', {}, ''), h('span', {}, 'Actual'), h('span', {}, 'Predicted'), h('span', {}, 'Ratio')),
+    rows,
+    h('button', { class: 'secondary small-btn danger', onclick: () => change('Deleted a result', (dd) => { dd.log = dd.log.filter((x) => x.id !== e.id); }) }, 'Delete'));
+}
+
+function logTab() {
+  const d = D(), a = d.account;
+  if (!d.settings.logSeeded) seedLog();
+  queuePredictions();
+  const entries = d.log.slice().reverse();
+  const sum = summarize(d.log, new Map(d.log.map((e) => [e.id, predOf(e)])));
+  const out = [trackCard(a, d)];
+  out.push(h('section', { class: 'card' }, h('h2', {}, 'Actual vs predicted'),
+    h('p', { class: 'muted small' }, 'Actual ÷ predicted over all results. 100% means the engine got it right; above 100% means you earned more than it predicts.'),
+    LOG_KEYS.map((k) => h('div', { class: 'rate' }, h('span', {}, LOG_LABEL[k]),
+      h('span', { class: 'num' }, sum[k] ? `${ratioText(sum[k].ratio)}` : '–',
+        h('span', { class: 'muted tiny' }, sum[k] ? ` over ${sum[k].n} result${sum[k].n > 1 ? 's' : ''}` : ' no results yet')))),
+    !sum.com && !sum.rare && !sum.epic ? h('p', { class: 'muted tiny' }, 'Fragment rates have no checks yet: tracking a bank adds one.') : null));
+  out.push(h('section', { class: 'card' }, h('h2', {}, 'Results'),
+    entries.length ? entries.map((e) => entryCard(e, predOf(e))) : h('p', { class: 'muted' }, 'No results yet.'),
+    quickForm(a, d),
+    !d.log.some((e) => e.seeded) ? h('button', { class: 'secondary small-btn', onclick: seedLog }, 'Add the two validation rows') : null));
+  return out;
+}
+
 // ---- Account ------------------------------------------------------------------------------
 function numberField(label, value, onSet, { step = 1, min = 0, help = null, decimals = false } = {}) {
   return h('label', { class: 'field' }, h('span', {}, label),
@@ -1029,7 +1172,7 @@ export function render() {
   if (!ui.tab || !tabs().some(([id]) => id === ui.tab)) ui.tab = D().account ? 'plan' : 'setup';
   const y = window.scrollY;
   ui.ratesEls.clear();
-  const body = { setup: setupTab, plan: planTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
+  const body = { setup: setupTab, plan: planTab, log: logTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
   const err = store.saveError();
   put(root, header(),
     err ? h('p', { class: 'warn' }, `Couldn’t save on this device: ${err.message}`) : null,

@@ -1,0 +1,257 @@
+[
+ {
+  "id": "validation-a",
+  "date": "2026-12-16",
+  "build": "EXP build (validation A)",
+  "kind": "level",
+  "seeded": true,
+  "seconds": 18513,
+  "start": {
+   "level": 26,
+   "exp": 200
+  },
+  "end": {
+   "level": 27,
+   "exp": 0
+  },
+  "earned": {
+   "xp": 1173.7055196745926,
+   "com": null,
+   "rare": null,
+   "epic": null
+  },
+  "purchases": [],
+  "state": {
+   "asc1_unlocked": false,
+   "asc2_unlocked": false,
+   "arch_level": 26,
+   "current_max_floor": 6,
+   "hades_idol_level": 0,
+   "total_infernal_cards": 0,
+   "starting_speed_pool": 0,
+   "arch_ability_infernal_bonus": 0.0,
+   "base_stats": {
+    "Str": 11,
+    "Agi": 0,
+    "Per": 0,
+    "Int": 15,
+    "Luck": 0,
+    "Div": 0,
+    "Corr": 0
+   },
+   "upgrade_levels": {
+    "3": 1,
+    "8": 2,
+    "9": 18,
+    "10": 5,
+    "11": 6,
+    "12": 0,
+    "13": 5,
+    "14": 3,
+    "15": 1,
+    "16": 0,
+    "17": 0,
+    "19": 0,
+    "24": 0,
+    "27": 0,
+    "32": 0,
+    "34": 0,
+    "40": 0,
+    "46": 0,
+    "47": 0,
+    "48": 0,
+    "49": 0,
+    "50": 0,
+    "51": 0,
+    "52": 0,
+    "53": 0,
+    "54": 0,
+    "55": 0
+   },
+   "external_levels": {
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": 0,
+    "22": 0,
+    "23": 0,
+    "24": 0,
+    "25": 0,
+    "26": 0,
+    "27": 0
+   },
+   "cards": {
+    "dirt1": 1,
+    "com1": 1,
+    "rare1": 1
+   }
+  },
+  "end_state": null,
+  "note": "Started with about 200 EXP, no tapping, no purchases."
+ },
+ {
+  "id": "validation-b",
+  "date": "2026-12-16",
+  "build": "EXP build (validation B)",
+  "kind": "level",
+  "seeded": true,
+  "seconds": 23207,
+  "start": {
+   "level": 27,
+   "exp": 0
+  },
+  "end": {
+   "level": 28,
+   "exp": 0
+  },
+  "earned": {
+   "xp": 1648.4466236095109,
+   "com": null,
+   "rare": null,
+   "epic": null
+  },
+  "purchases": [
+   {
+    "id": 11,
+    "from": 7,
+    "to": 11
+   },
+   {
+    "id": 15,
+    "from": 1,
+    "to": 2
+   }
+  ],
+  "state": {
+   "asc1_unlocked": false,
+   "asc2_unlocked": false,
+   "arch_level": 27,
+   "current_max_floor": 6,
+   "hades_idol_level": 0,
+   "total_infernal_cards": 0,
+   "starting_speed_pool": 0,
+   "arch_ability_infernal_bonus": 0.0,
+   "base_stats": {
+    "Str": 11,
+    "Agi": 0,
+    "Per": 0,
+    "Int": 16,
+    "Luck": 0,
+    "Div": 0,
+    "Corr": 0
+   },
+   "upgrade_levels": {
+    "3": 1,
+    "8": 2,
+    "9": 18,
+    "10": 5,
+    "11": 7,
+    "12": 0,
+    "13": 8,
+    "14": 4,
+    "15": 1,
+    "16": 0,
+    "17": 0,
+    "19": 0,
+    "24": 0,
+    "27": 0,
+    "32": 0,
+    "34": 0,
+    "40": 0,
+    "46": 0,
+    "47": 0,
+    "48": 0,
+    "49": 0,
+    "50": 0,
+    "51": 0,
+    "52": 0,
+    "53": 0,
+    "54": 0,
+    "55": 0
+   },
+   "external_levels": {
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": 0,
+    "22": 0,
+    "23": 0,
+    "24": 0,
+    "25": 0,
+    "26": 0,
+    "27": 0
+   },
+   "cards": {
+    "dirt1": 1,
+    "com1": 1,
+    "rare1": 1
+   }
+  },
+  "end_state": {
+   "asc1_unlocked": false,
+   "asc2_unlocked": false,
+   "arch_level": 27,
+   "current_max_floor": 6,
+   "hades_idol_level": 0,
+   "total_infernal_cards": 0,
+   "starting_speed_pool": 0,
+   "arch_ability_infernal_bonus": 0.0,
+   "base_stats": {
+    "Str": 11,
+    "Agi": 0,
+    "Per": 0,
+    "Int": 16,
+    "Luck": 0,
+    "Div": 0,
+    "Corr": 0
+   },
+   "upgrade_levels": {
+    "3": 1,
+    "8": 2,
+    "9": 18,
+    "10": 5,
+    "11": 11,
+    "12": 0,
+    "13": 8,
+    "14": 4,
+    "15": 2,
+    "16": 0,
+    "17": 0,
+    "19": 0,
+    "24": 0,
+    "27": 0,
+    "32": 0,
+    "34": 0,
+    "40": 0,
+    "46": 0,
+    "47": 0,
+    "48": 0,
+    "49": 0,
+    "50": 0,
+    "51": 0,
+    "52": 0,
+    "53": 0,
+    "54": 0,
+    "55": 0
+   },
+   "external_levels": {
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": 0,
+    "22": 0,
+    "23": 0,
+    "24": 0,
+    "25": 0,
+    "26": 0,
+    "27": 0
+   },
+   "cards": {
+    "dirt1": 1,
+    "com1": 1,
+    "rare1": 1
+   }
+  },
+  "note": "Bought Exp Gain 7\u219211 and Flat Damage #15 1\u21922 during the push; starting EXP unknown (probably some left over)."
+ }
+]

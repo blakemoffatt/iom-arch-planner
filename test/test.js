@@ -9,6 +9,7 @@ import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
+import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
 const out = document.getElementById('out');
 let passed = 0, failed = 0;
@@ -239,6 +240,32 @@ await test('Optimizer from the imported EXP build (goal EXP): improves on it or 
   const verdict = o.gain ? `${JSON.stringify(o.best)} ${(o.gain.gain * 100).toFixed(2)}% ± ${(o.gain.half95 * 100).toFixed(2)} (${o.clear ? 'clear' : 'not clear'})` : 'confirmed: no clearly better split nearby';
   return { ok: valid && !o.timedOut && (!o.gain || o.gain.gain > 0),
     detail: `${verdict}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
+});
+
+// ---- results log (step 6) ----
+await test('Log: EXP between levels; a tracked bank counts purchases and what they cost', () => {
+  const ok1 = Math.abs(expBetween(26, 200, 27, 0) - (expToNext(26) - 200)) < 1e-9
+    && Math.abs(expBetween(29, 100, 31, 50) - (expToNext(29) - 100 + expToNext(30) + 50)) < 1e-9;
+  const acc = JSON.parse(JSON.stringify(imported.lvl30_rare.account));
+  acc.banked_seconds = 20000; acc.holdings = { ...acc.holdings, com: 1, rare: 8, epic: 0 };
+  const b = { id: 'r', name: 'Rare', stats: imported.lvl30_rare.stats };
+  const snap = startSnapshot(acc, b);
+  acc.upgrade_levels[15] = 6;   // bought #15 5→6 for 7.46 Rare
+  const e = finishEntry(snap, acc, b, { banked: 5000, level: 30, exp: 900, holdings: { com: 4, rare: 3, epic: 0.1 } });
+  return { ok: ok1 && e.seconds === 15000 && e.purchases.length === 1 && Math.abs(e.earned.rare - (3 - 8 + 7.46)) < 1e-9
+      && Math.abs(e.earned.com - 3) < 1e-9 && e.earned.epic !== null
+      && finishEntry(snap, acc, b, { banked: 5000, level: 30, exp: 900, holdings: { com: 1, rare: 3, epic: 0 } }).earned.com === null
+      && e.end_state && e.end_state.upgrade_levels['15'] === 6 && snap.state.upgrade_levels['15'] === 5,
+    detail: `${e.seconds} s, Rare earned ${e.earned.rare.toFixed(2)} (incl. 7.46 spent), EXP ${e.earned.xp}` };
+});
+await test('Log: validation rows predict within a few percent (A 18,513 s, B 23,207 s actual)', async () => {
+  const rows = await fetch('../data/validation.json').then((r) => r.json());
+  const preds = new Map();
+  for (const e of rows) preds.set(e.id, await predict(pool, e, 20000));
+  const [a, b] = rows.map((e) => preds.get(e.id));
+  const sum = summarize(rows, preds);
+  return { ok: Math.abs(a.xp.ratio - 1) < 0.03 && Math.abs(b.xp.ratio - 1) < 0.08 && a.xp.low === a.xp.high && b.xp.low < b.xp.high,
+    detail: `A: ${(a.xp.ratio * 100).toFixed(1)}% (engine ${Math.round(a.secondsForExp).toLocaleString()} s); B: ${(b.xp.ratio * 100).toFixed(1)}% (range ${Math.round(b.xp.low)}–${Math.round(b.xp.high)} EXP, engine ${Math.round(b.secondsForExp).toLocaleString()} s); overall ${(sum.xp.ratio * 100).toFixed(1)}%` };
 });
 
 // ---- codes ----
