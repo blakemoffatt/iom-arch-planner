@@ -101,11 +101,13 @@ function seedCap(pool, nOptions, maxSeeds) {
  */
 export async function rank(pool, account, build, goal, {
   minSeeds = DEFAULTS.minSeeds, maxSeeds = DEFAULTS.maxSeeds, onProgress = null,
-  upgrades = true, stats = true, lookahead = true,
+  upgrades = true, stats = true, lookahead = true, currency = null,
 } = {}) {
+  // currency: only rank upgrades paid in this currency (the planner re-ranks just what it spent).
   const metric = goalMetric(goal, account);
   const base = engineState(account, build.stats);
-  const opts = [...(upgrades ? upgradeOptions(account, build, 1) : []), ...(stats ? statOptions(account, build) : [])];
+  const opts = [...(upgrades ? upgradeOptions(account, build, 1).filter((o) => !currency || o.cost.currency === currency) : []),
+    ...(stats ? statOptions(account, build) : [])];
   if (!opts.length) return { metric, rows: [], seedCap: maxSeeds, unassigned: unassigned(account, build) };
   const meta = new Map(opts.map((o) => [o.key, o]));
   const cap = seedCap(pool, opts.length, maxSeeds);

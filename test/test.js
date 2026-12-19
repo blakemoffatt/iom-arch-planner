@@ -8,7 +8,7 @@ import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
-import { comparePaths } from '../src/paths.js';
+import { nextTarget } from '../src/target.js';
 import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
@@ -231,21 +231,19 @@ await test('Planner places a build\'s unplaced points first', async () => {
   return { ok: pts.length === 1 && used === statBudget(a) && pts[0].t === 0,
     detail: `took 1 from ${s0}, placed it in ${pts[0] && pts[0].stat}` };
 });
-await test('Paths: each build alone plus switches, scored by time to a shared level', async () => {
+await test('Next target: same stretch for each build, valued as % EXP and % Rare', async () => {
   const a = { ...imported.lvl30_exp.account, holdings: { ...imported.lvl30_exp.account.holdings, rare: 8 } };
   const builds = [{ id: 'e', name: 'EXP', goal: 'exp', stats: imported.lvl30_exp.stats },
     { id: 'r', name: 'Rare', goal: 'rare', stats: imported.lvl30_rare.stats }];
   const t0 = performance.now();
-  const res = await comparePaths(pool, a, builds, { bank: 40000, rateSeeds: 10000, maxSeeds: 10000, continueWith: 'e', switches: 2 });
+  const res = await nextTarget(pool, a, builds, { bank: 40000, rateSeeds: 10000, maxSeeds: 10000 });
   const ms = performance.now() - t0;
-  const sorted = res.paths.every((p, i) => i === 0 || res.paths[i - 1].totalTime <= p.totalTime);
-  const hy = res.paths.filter((p) => p.segments.length === 2);
-  const chained = hy.every((p) => p.segments[1].plan.start.level === p.segments[0].plan.end.level);
-  const ordered = res.paths.every((p) => p.steps.every((s, i) => i === 0 || p.steps[i - 1].t <= s.t + 1e-6));
-  return { ok: res.paths.length >= 2 && sorted && chained && ordered && Number.isFinite(res.best.totalTime)
-      && res.milestone > Math.max(...res.paths.map((p) => p.end.level)) - 1,
-    detail: `${res.paths.length} paths in ${(ms / 1000).toFixed(1)} s; level ${res.milestone}: `
-      + res.paths.map((p) => `${p.label} ${Math.round(p.totalTime).toLocaleString()} s`).join('; ') };
+  const [e, r] = res.options;
+  const fast = Math.min(...Object.values(res.toLevel).filter((x) => x != null));
+  return { ok: Math.abs(res.horizon - fast) < 1 && e.leveled && !r.leveled && r.levelPart > 0
+      && res.best.rare === 'r' && r.value.rare > e.value.rare && e.value.xp > 0 && r.value.xp > 0,
+    detail: `${(ms / 1000).toFixed(1)} s; stretch ${Math.round(res.horizon)} s; EXP build ${(e.value.xp * 100).toFixed(1)}% EXP / ${(e.value.rare * 100).toFixed(1)}% Rare; `
+      + `Rare build ${(r.levelPart * 100).toFixed(0)}% of a level, ${(r.value.xp * 100).toFixed(1)}% EXP / ${(r.value.rare * 100).toFixed(1)}% Rare` };
 });
 
 // ---- optimizer (step 5) ----
@@ -268,8 +266,8 @@ await test('Optimizer from the imported EXP build (goal EXP): improves on it or 
   const caps = statCaps(a);
   const valid = total(o.best) === statBudget(a) && Object.entries(o.best).every(([k, v]) => v >= 0 && v <= caps[k]);
   const verdict = o.gain ? `${JSON.stringify(o.best)} ${(o.gain.gain * 100).toFixed(2)}% ± ${(o.gain.half95 * 100).toFixed(2)} (${o.clear ? 'clear' : 'not clear'})` : 'confirmed: no clearly better split nearby';
-  return { ok: valid && !o.timedOut && (!o.gain || o.gain.gain > 0),
-    detail: `${verdict}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
+  return { ok: valid && !o.timedOut && (!o.gain || (o.gain.gain > 0 && o.effects && Math.abs(o.effects.xp.rel - o.gain.gain) < 0.01)),
+    detail: `${verdict}; effects ${o.effects ? `Rare ${(o.effects.rare.rel * 100).toFixed(2)}%, Common ${(o.effects.com.rel * 100).toFixed(2)}%` : '–'}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
 });
 
 // ---- results log (step 6) ----

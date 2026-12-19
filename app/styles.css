@@ -219,3 +219,7 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .path-row.best { background: linear-gradient(90deg, var(--ok-soft), transparent 80%); margin: 0 -16px; padding: 10px 16px; }
 .path-row.best.chosen { box-shadow: inset 3px 0 0 var(--ok); }
 .path-row.chosen:not(.best) { box-shadow: inset 3px 0 0 var(--accent); }
+@media (max-width: 520px) {
+  .path-row { grid-template-columns: 1fr; }
+  .path-score { text-align: left; }
+}

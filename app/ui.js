@@ -13,7 +13,7 @@ import { makeCode, readText } from '../src/codes.js';
 import { SimPool, Cancelled } from '../src/sim.js';
 import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
-import { comparePaths } from '../src/paths.js';
+import { nextTarget } from '../src/target.js';
 import { optimize, evenSplit } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { LOG_KEYS, startSnapshot, purchasesSince, finishEntry, quickEntry, predict, summarize } from '../src/log.js';
@@ -327,6 +327,24 @@ const splitText = (s) => STATS.filter((k) => s[k]).map((k) => `${k} ${s[k]}`).jo
 const splitDiff = (from, to) => STATS.filter((k) => (from[k] | 0) !== (to[k] | 0))
   .map((k) => `${k} ${from[k] | 0}→${to[k] | 0}`).join(', ');
 
+/** "EXP +0.6% · Rare −1.2% …": green or red when clear of the noise, grey when not. */
+function effectsLine(fx, a) {
+  const part = (label, rel, half) => {
+    if (rel == null) return null;
+    const clear = Math.abs(rel) > half;
+    return h('span', { class: clear ? (rel > 0 ? 'good' : 'bad') : 'muted' },
+      `${label} ${rel >= 0 ? '+' : '−'}${fmt(Math.abs(rel) * 100, Math.abs(rel) < 0.1 ? 2 : 1)}%`);
+  };
+  const parts = [part('EXP', fx.xp.rel, fx.xp.relHalf95), part('Common', fx.com.rel, fx.com.relHalf95),
+    part('Rare', fx.rare.rel, fx.rare.relHalf95), fx.epic.base > 0 ? part('Epic', fx.epic.rel, fx.epic.relHalf95) : null];
+  const r = fx.reach;
+  if (r.base > 0 || r.cand > 0) {
+    parts.push(h('span', { class: Math.abs(r.diff) > r.half95 ? (r.diff > 0 ? 'good' : 'bad') : 'muted' },
+      `floor ${(a.current_max_floor | 0) + 1} ${r.diff >= 0 ? '+' : '−'}${fmt(Math.abs(r.diff) * 100, 2)} pts`));
+  }
+  return h('p', { class: 'small effects' }, 'Effect on everything: ', parts.filter(Boolean).flatMap((x, i) => (i ? [' · ', x] : [x])));
+}
+
 function optimizePanel(a, b) {
   if (optState.buildId !== b.id) return null;
   const metric = goalMetric(b.goal, a);
@@ -356,6 +374,7 @@ function optimizePanel(a, b) {
     stale ? h('p', { class: 'warn small' }, 'The build or account changed since this ran.') : null,
     h('p', { class: 'small' }, h('strong', { class: 'good' }, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`)),
     h('p', { class: 'small' }, `${splitDiff(o.start, o.best)}`),
+    o.effects ? effectsLine(o.effects, a) : null,
     h('p', { class: 'muted tiny' }, splitText(o.best)),
     runs,
     h('div', { class: 'row wrap' },
@@ -662,18 +681,15 @@ function rankTab() {
       h('p', { class: 'small' }, 'After buying in game, tap Bought: it raises the level and takes the cost out of your fragments. To change a level without touching your fragments, use the Level box. Undo is in the message at the bottom.'))];
 }
 
-// ---- Plan: paths for this bank ---------------------------------------------------------------
-// Every build alone, and switching builds partway; scored by time to a shared level.
+// ---- Plan: next target -----------------------------------------------------------------------
+// Push the level or farm? Each build is planned for the same stretch (the time to the next level
+// on the fastest build, or the bank), and where each ends is valued as % EXP and % Rare.
 const planState = { key: null, result: null, running: null, progress: '', frac: 0, error: null, chosen: null };
-const PATH_SEEDS = 10000;
+const PLAN_SEEDS = 10000;
 
-const contId = (d) => {
-  const id = d.settings.planContinue;
-  return (d.builds.find((b) => b.id === id) || d.builds.find((b) => b.goal === 'exp') || d.builds[0] || {}).id;
-};
 const planKey = (a, d) => [d.builds.map((b) => `${b.id}:${b.goal}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
   a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
-  contId(d), d.settings.planSwitches !== false, a.current_max_floor].join('|');
+  a.current_max_floor].join('|');
 
 async function runPaths(key, a, d) {
   planState.running = key; planState.error = null; planState.progress = 'Starting…'; planState.frac = 0;
@@ -685,19 +701,17 @@ async function runPaths(key, a, d) {
     const bar = document.getElementById('plan-bar');
     if (bar) bar.style.width = `${Math.round(frac * 100)}%`;
   };
+  const t0 = performance.now();
   try {
-    const result = await comparePaths(getPool(), a, d.builds, {
-      bank: a.banked_seconds, rateSeeds: PATH_SEEDS, maxSeeds: PATH_SEEDS, continueWith: contId(d),
-      switches: d.settings.planSwitches === false ? 0 : 2, onProgress,
-      isCancelled: () => planState.running !== key,
-    });
+    const result = await nextTarget(getPool(), a, d.builds, {
+      bank: a.banked_seconds, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS, onProgress });
     if (planState.running !== key) return;
-    const keep = planState.chosen && result.paths.some((p) => p.id === planState.chosen) ? planState.chosen : null;
-    Object.assign(planState, { key, result, running: null, progress: '', chosen: keep });
+    result.ms = performance.now() - t0;
+    Object.assign(planState, { key, result, running: null, progress: '', chosen: null });
   } catch (e) {
     if (planState.running !== key) return;
     planState.running = null;
-    if (!(e instanceof Cancelled) && e.message !== 'cancelled') planState.error = e.message;
+    if (!(e instanceof Cancelled)) planState.error = e.message;
   }
   if (ui.tab === 'plan') render();
 }
@@ -712,70 +726,90 @@ function levelledUp(step, b) {
   });
 }
 
-/** Stats a segment's build runs with once its unplaced points are placed. */
-function segmentStats(seg) {
-  const st = { ...seg.build.stats };
-  for (const s of seg.plan.steps) if (s.type === 'point') st[s.stat] = (st[s.stat] | 0) + 1;
-  return st;
-}
-
-function pathRow(p, res, chosenId, d) {
-  const e = p.end, earned = p.earned;
-  const buys = p.steps.filter((s) => s.type === 'buy').length;
-  const isBest = p === res.best, isChosen = p.id === chosenId;
-  const score = !Number.isFinite(p.totalTime) ? `not reached`
-    : isBest ? secs(p.totalTime) : `+${secs(p.behind)}`;
-  // Green for the most of something across paths, red for the least.
-  const tone = (k, text) => {
-    const vals = res.paths.map((x) => x.earned[k] || 0);
-    const hi = Math.max(...vals), lo = Math.min(...vals), v = p.earned[k] || 0;
-    const cls = res.paths.length < 2 || hi - lo < 1e-9 ? '' : v === hi ? 'good' : v === lo ? 'bad' : '';
-    return h('span', { class: cls }, text);
-  };
-  const worst = res.paths[res.paths.length - 1];
-  return h('div', { class: 'path-row' + (isChosen ? ' chosen' : '') + (isBest ? ' best' : '') },
-    h('div', { class: 'path-name' }, h('strong', {}, p.label),
-      isBest ? h('span', { class: 'chip chip-ok' }, 'Suggested') : null,
-      isChosen && !isBest ? h('span', { class: 'chip chip-accent' }, 'Chosen') : null),
-    h('div', { class: 'path-score num ' + (isBest ? 'good' : p === worst ? 'bad' : 'meh') }, score),
-    h('div', { class: 'muted tiny path-detail' }, 'Over the bank: ',
-      tone('xp', `${fmt(earned.xp)} EXP`), ' · ', tone('com', `${fmt(earned.com, 2)} Common`), ' · ', tone('rare', `${fmt(earned.rare, 2)} Rare`),
-      earned.epic >= 0.005 ? [' · ', tone('epic', `${fmt(earned.epic, 2)} Epic`)] : '',
-      ` · ${buys} buy${buys === 1 ? '' : 's'} · ends level ${e.level} (${fmt(e.exp)} EXP)`),
-    isChosen ? null : h('button', { class: 'secondary small-btn', onclick: () => { planState.chosen = p.id; render(); } }, 'Use this path'));
-}
-
-function stepRow(s, a, d, metric) {
-  const b = d.builds.find((x) => x.id === s.buildId);
+function stepRow(s, a, b) {
   const when = h('div', { class: 'step-t num' }, s.t < 0.5 ? 'now' : secs(s.t));
-  if (s.type === 'switch') {
-    return h('div', { class: 'step-row switch' }, when,
-      h('div', { class: 'step-what' }, h('strong', {}, `Switch to ${s.build.name}`),
-        h('div', { class: 'muted tiny' }, `Set stats to ${splitText(s.stats)}`)), h('span'));
-  }
+  const m = goalMetric(b ? b.goal : 'exp', a);
   if (s.type === 'point') {
     return h('div', { class: 'step-row' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Place a point in ${STAT_LABELS[s.stat]}`),
-        h('div', { class: 'muted tiny' }, `${b ? b.name : ''} has a point to place (${gainText(s, goalMetric(b ? b.goal : 'exp', a))})`)),
-      b && s.t < 0.5 && unassigned(a, b) > 0
-        ? h('button', { class: 'secondary small-btn', onclick: () => placed({ stat: s.stat }, b) }, 'Placed') : h('span'));
+        h('div', { class: 'muted tiny' }, `${b ? b.name : ''} has a point to place (${gainText(s, m)})`)),
+      b && unassigned(a, b) > 0 ? h('button', { class: 'secondary small-btn', onclick: () => placed({ stat: s.stat }, b) }, 'Placed') : h('span'));
   }
   if (s.type === 'level') {
     return h('div', { class: 'step-row' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Level ${s.level}`),
-        h('div', { class: 'muted tiny' }, s.stat ? `${b ? `${b.name}: ` : ''}new point in ${STAT_LABELS[s.stat]} (${gainText(s, goalMetric(b ? b.goal : 'exp', a))})` : 'No stat has room')),
+        h('div', { class: 'muted tiny' }, s.stat ? `New point in ${STAT_LABELS[s.stat]} (${gainText(s, m)})` : 'No stat has room')),
       a.arch_level < s.level
         ? h('button', { class: 'secondary small-btn', disabled: a.arch_level !== s.level - 1, onclick: () => levelledUp(s, b) }, 'Levelled up')
         : h('span', { class: 'muted tiny' }, '✓ done'));
   }
   const done = (a.upgrade_levels[s.id] | 0) >= s.to;
   const ready = (a.upgrade_levels[s.id] | 0) === s.from;
-  const m = goalMetric(b ? b.goal : 'exp', a);
   return h('div', { class: 'step-row' + (done ? ' done' : '') }, when,
     h('div', { class: 'step-what' }, h('strong', {}, h('span', { class: 'muted' }, `#${s.id} `), `${s.name} ${s.from}→${s.to}`),
-      h('div', { class: 'muted tiny' }, `${cost(s.cost)} · ${gainText(s, m)} ${m.type === 'reach' ? 'per run' : m.label}`)),
+      h('div', { class: 'muted tiny' }, `${cost(s.cost)} · ${gainText(s, m)} ${m.label}`)),
     done ? h('span', { class: 'muted tiny' }, '✓ bought')
       : h('button', { class: 'secondary small-btn', disabled: !ready, onclick: () => bought(s) }, 'Bought'));
+}
+
+const pctSigned = (v) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 1)}%`;
+const RATE_NAME = { xp: 'EXP', rare: 'Rare' };
+
+/** What an option gets you, in words: level or part of it, and what it buys. */
+function gets(o, L) {
+  const lv = o.leveled ? `level ${L}` : `${fmt(o.levelPart * 100)}% of the way to level ${L}`;
+  if (!o.buys.length) return lv;
+  const names = o.buys.map((s) => `#${s.id} ${s.name} ${s.to}`);
+  const list = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
+  return `${lv}, plus ${list}`;
+}
+
+/** The reason, in the sessions' style: both sides in % of a rate, plus the time each takes. */
+function reason(res, decide) {
+  const other = decide === 'xp' ? 'rare' : 'xp';
+  const byD = res.options.slice().sort((x, y) => y.value[decide] - x.value[decide]);
+  const win = byD[0], lose = byD[byD.length - 1];
+  const out = [];
+  const lvTimes = res.options.filter((o) => res.toLevel[o.build.id] != null)
+    .map((o) => `${secs(res.toLevel[o.build.id])} on ${o.build.name}`);
+  if (lvTimes.length) out.push(h('p', { class: 'small' }, `Level ${res.level} takes ${lvTimes.join(', ')} (buying along the way).`));
+  if (res.options.length < 2) return out;
+  const gap = win.value[decide] - lose.value[decide];
+  const noise = Math.hypot(win.detail[decide].half95, lose.detail[decide].half95);
+  const close = gap < Math.max(0.002, noise);
+  out.push(h('p', { class: 'small' },
+    `Over the next ${secs(res.horizon)}, ${win.build.name} gets ${gets(win, res.level)}: `,
+    h('strong', { class: 'good' }, `${pctSigned(win.value[decide])} ${RATE_NAME[decide]}`), '. ',
+    `${lose.build.name} gets ${gets(lose, res.level)}: `,
+    h('strong', { class: close ? '' : 'bad' }, `${pctSigned(lose.value[decide])} ${RATE_NAME[decide]}`), '.'));
+  const otherWin = res.options.slice().sort((x, y) => y.value[other] - x.value[other])[0];
+  const verdict = close
+    ? `Close call on ${RATE_NAME[decide]} (${fmt(gap * 100, 1)} points apart, about the size of the noise), so either is fine.`
+    : `${win.build.name} comes out ${fmt(gap * 100, 1)} points ahead on ${RATE_NAME[decide]}.`;
+  const also = otherWin.build.id === win.build.id
+    ? ` It’s better for ${RATE_NAME[other]} too (${pctSigned(win.value[other])} vs ${pctSigned(lose.value[other])}).`
+    : ` For ${RATE_NAME[other]}, ${otherWin.build.name} is better (${pctSigned(otherWin.value[other])} vs ${pctSigned(win.value[other])}).`;
+  out.push(h('p', { class: 'small' }, verdict, also));
+  return out;
+}
+
+function optionRow(o, res, decide, chosen) {
+  const vals = (k) => res.options.map((x) => x.value[k]);
+  const tone = (k) => {
+    const v = o.value[k], hi = Math.max(...vals(k)), lo = Math.min(...vals(k));
+    return res.options.length < 2 || hi - lo < 1e-9 ? '' : v === hi ? 'good' : v === lo ? 'bad' : '';
+  };
+  const isBest = res.best[decide] === o.build.id, isChosen = o === chosen;
+  const p = o.plan, left = ['com', 'rare', 'epic'].filter((k) => p.end.holdings[k] >= 0.01)
+    .map((k) => `${fmt(p.end.holdings[k], 2)} ${CURRENCY_LABELS[k]}`).join(', ');
+  return h('div', { class: 'path-row' + (isChosen ? ' chosen' : '') + (isBest ? ' best' : '') },
+    h('div', { class: 'path-name' }, h('strong', {}, o.build.name),
+      isBest ? h('span', { class: 'chip chip-ok' }, 'Suggested') : null,
+      isChosen && !isBest ? h('span', { class: 'chip chip-accent' }, 'Chosen') : null),
+    h('div', { class: 'path-score num' },
+      h('span', { class: tone('xp') }, `${pctSigned(o.value.xp)} EXP`), ' · ', h('span', { class: tone('rare') }, `${pctSigned(o.value.rare)} Rare`)),
+    h('div', { class: 'muted tiny path-detail' }, `Gets ${gets(o, res.level)}.`, left ? ` Ends with ${left} unspent.` : ''),
+    isChosen ? null : h('button', { class: 'secondary small-btn', onclick: () => { planState.chosen = o.build.id; render(); } }, 'Plan this one'));
 }
 
 function planTab() {
@@ -785,9 +819,8 @@ function planTab() {
   const res = planState.result;
   const fresh = res && planState.key === key;
   const canRun = a.banked_seconds > 0;
-  if (canRun && !res && !planState.running && !planState.error) runPaths(key, a, d);
   const busy = planState.running === key;
-  const cont = d.builds.find((b) => b.id === contId(d));
+  const decide = d.settings.planDecide === 'rare' ? 'rare' : 'xp';
 
   const inputs = h('section', { class: 'card' },
     h('h2', {}, 'This bank'),
@@ -797,66 +830,48 @@ function planTab() {
         { decimals: true, help: `of ${fmt(expToNext(a.arch_level))} for level ${a.arch_level + 1}` })),
     h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
-    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.settings.planSwitches !== false,
-      onchange: (e) => change('Planner setting', (dd) => { dd.settings.planSwitches = e.target.checked; }, { quiet: true }) }),
-    'Try switching builds partway'),
-    d.builds.length > 1 ? h('label', { class: 'field' }, h('span', {}, 'Score paths by continuing with'),
-      h('select', { onchange: (e) => change('Planner setting', (dd) => { dd.settings.planContinue = e.target.value; }, { quiet: true }) },
-        d.builds.map((b) => h('option', { value: b.id, selected: cont && b.id === cont.id }, b.name)))) : null);
+    h('label', { class: 'field' }, h('span', {}, 'Decide by'),
+      h('select', { onchange: (e) => change('Planner setting', (dd) => { dd.settings.planDecide = e.target.value; }, { quiet: true }) },
+        [['xp', 'EXP (levels)'], ['rare', 'Rare (fragments)']].map(([v, l]) => h('option', { value: v, selected: v === decide }, l)))));
 
   const stale = d.builds.filter((b) => b.reoptimize);
   const out = [inputs];
-  if (stale.length) out.push(h('p', { class: 'warn small' }, `You’ve levelled up since ${stale.map((b) => b.name).join(' and ')} ${stale.length > 1 ? 'were' : 'was'} made. Re-optimize on the Builds tab first, then plan.`));
+  if (stale.length) out.push(h('p', { class: 'warn small' }, `You’ve levelled up since ${stale.map((b) => b.name).join(' and ')} ${stale.length > 1 ? 'were' : 'was'} optimized. Optimize on the Builds tab first, then plan.`));
   out.push(!canRun ? h('p', { class: 'warn small' }, 'Enter your banked seconds to plan.')
     : busy ? h('div', { class: 'fresh busy small' }, h('div', { id: 'plan-status' }, `${planState.progress || 'Planning…'} (${Math.round(planState.frac * 100)}%)`),
       h('div', { class: 'progress' }, h('div', { id: 'plan-bar', style: `width:${Math.round(planState.frac * 100)}%` })))
       : planState.error ? h('p', { class: 'warn small' }, `Planning failed: ${planState.error}`)
-        : fresh ? null
-          : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Plan is out of date.' : 'No plan yet.'),
-            h('button', { class: 'small-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update plan' : 'Make plan')));
+        : fresh ? h('p', { class: 'fresh small' }, `Plan is up to date (took ${fmt(res.ms / 1000, 1)} s).`)
+          : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Plan is out of date.' : 'Plan the next target.'),
+            h('button', { class: 'small-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update plan' : 'Plan')));
   if (!res) return out;
 
-  const chosen = res.paths.find((p) => p.id === planState.chosen) || res.best;
   const cls = 'card' + (fresh ? '' : ' stale');
+  const winner = res.options.find((o) => o.build.id === res.best[decide]);
+  const chosen = res.options.find((o) => o.build.id === planState.chosen) || winner;
+  const headline = winner.leveled ? `Push to level ${res.level} on ${winner.build.name}` : `Farm on ${winner.build.name}`;
+  out.push(h('section', { class: cls }, h('p', { class: 'muted tiny' }, 'Next target'), h('h2', {}, headline),
+    reason(res, decide),
+    res.options.map((o) => optionRow(o, res, decide, chosen)),
+    details('target-help', 'How this is worked out',
+      h('p', { class: 'small' }, `The stretch is the time to level ${res.level} on whichever build gets there first, or your bank if that ends sooner. Each build runs that stretch, buying the best clear upgrade per currency as it becomes affordable (for that build’s goal).`),
+      h('p', { class: 'small' }, `Then it measures where each one leaves you: your EXP rate on ${res.valuers.xp.name} and your Rare rate on ${res.valuers.rare.name}, against now. A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
+      h('p', { class: 'small' }, 'Re-run it at every check-in: stat points get less valuable as you level, and caps and breakpoints change the answer.'))));
 
-  // Buy now: what the chosen path does straight away.
-  const first = chosen.segments[0];
-  const nowSteps = chosen.steps.filter((s) => s.t < 0.5 && s.type !== 'level');
-  out.push(h('section', { class: cls }, h('h2', {}, 'Now'),
-    h('p', { class: 'small' }, `Run ${first.build.name}: ${splitText(segmentStats(first))}`),
-    nowSteps.length ? nowSteps.map((s) => stepRow(s, a, d)) : h('p', { class: 'muted small' }, 'Nothing worth buying right now.')));
-
-  // Paths.
-  out.push(h('section', { class: cls }, h('h2', {}, 'Paths for this bank'),
-    h('p', { class: 'muted tiny' }, `Each path runs your ${secs(res.bank)} bank, buying and placing points for its build’s goal. `
-      + `To compare them, each then carries on with ${res.contBuild.name} until level ${res.milestone}; the number is the total banked time to get there.`),
-    res.paths.map((p) => pathRow(p, res, chosen.id, d))));
-
-  // Timeline of the chosen path.
-  const rows = [];
-  for (const [i, seg] of chosen.segments.entries()) {
-    if (i > 0) rows.push(stepRow({ type: 'switch', t: seg.from, build: seg.build, stats: segmentStats(seg) }, a, d));
-    for (const s of chosen.steps.filter((x) => x.buildId === seg.build.id && x.t >= seg.from - 1e-6 && x.t <= seg.to + 1e-6)) {
-      if (i === 0 && s.t < 0.5 && s.type !== 'level') continue;   // shown under Now
-      if (i > 0 && s.type === 'point') continue;                  // part of the switch
-      rows.push(stepRow(s, a, d));
-    }
-  }
-  out.push(h('section', { class: cls }, h('h2', {}, 'Timeline'),
-    h('p', { class: 'muted tiny' }, `${chosen.label}. Times are banked seconds from now.`),
-    rows.length ? rows : h('p', { class: 'muted' }, 'No purchases or level-ups in this bank.'),
-    h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(res.bank)),
-      h('div', { class: 'step-what' }, h('strong', {}, 'End of bank'),
-        h('div', { class: 'muted tiny' }, `Level ${chosen.end.level}, ${fmt(chosen.end.exp)} EXP · `,
-          ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(chosen.end.holdings[k], 2)}`).join(' · '))), h('span')),
-    Number.isFinite(chosen.totalTime) ? h('p', { class: 'muted tiny' },
-      `Then with ${res.contBuild.name}: level ${res.milestone} at ${secs(chosen.totalTime)} from now.`) : null));
-
-  out.push(details('plan-help', 'How the plan works',
-    h('p', { class: 'small' }, 'Each path simulates the whole bank. As fragments come in, it buys the best upgrade in each currency for the build being run (clear gain per unit spent, at least +0.1%), as soon as it’s affordable; at a level-up the new point goes where it helps that build’s goal most.'),
-    h('p', { class: 'small' }, 'Switching paths run one build up to a level-up or purchase of its plan, then the other build for the rest of the bank (with any new points placed).'),
-    h('p', { class: 'small' }, 'Paths end in different places (more EXP or more fragments), so to compare them each one carries on with the same build, buying as it goes, to the same level. Leftover fragments and part-levels all count that way. The suggested path gets there first; pick another if you prefer.'),
-    h('p', { class: 'small' }, `Earnings are averages, so real runs land a bit earlier or later. Paths use ${fmt(PATH_SEEDS)} simulated runs per step.`)));
+  // Timeline for the chosen option.
+  const b = d.builds.find((x) => x.id === chosen.build.id) || chosen.build;
+  const p = chosen.plan;
+  const first = splitText(p.steps.filter((s) => s.type === 'point').reduce((st, s) => ({ ...st, [s.stat]: (st[s.stat] | 0) + 1 }), { ...chosen.build.stats }));
+  const rows = p.steps.map((s) => stepRow(s, a, b));
+  out.push(h('section', { class: cls }, h('h2', {}, `Timeline: ${chosen.build.name}`),
+    h('p', { class: 'small' }, `Run ${chosen.build.name} (${first}). Times are banked seconds from now.`),
+    rows.length ? rows : h('p', { class: 'muted' }, 'Nothing to buy in this stretch.'),
+    h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(res.horizon)),
+      h('div', { class: 'step-what' }, h('strong', {}, chosen.leveled ? `Target reached: level ${res.level}` : 'End of stretch'),
+        h('div', { class: 'muted tiny' }, `Level ${p.end.level}, ${fmt(p.end.exp)} EXP · `,
+          ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(p.end.holdings[k], 2)}`).join(' · '))), h('span')),
+    a.banked_seconds > res.horizon + 1 ? h('p', { class: 'muted tiny' },
+      `That leaves about ${secs(a.banked_seconds - res.horizon)} of your bank. Check in when you get here and plan the next target.`) : null));
   return out;
 }
 
@@ -1049,6 +1064,7 @@ function checkIn() {
   const dlg = h('dialog', { class: 'dlg checkin-dlg' });
   const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
   const save = () => {
+    const up = v.level > a.arch_level;
     change('Checked in', (d) => {
       const x = d.account;
       if (v.level > x.arch_level) for (const b of d.builds) b.reoptimize = true;
@@ -1057,7 +1073,7 @@ function checkIn() {
       x.updated_at = new Date().toISOString();
     });
     close();
-    goPlan();
+    if (up) { ui.tab = 'builds'; render(); window.scrollTo(0, 0); toast('Checked in. You levelled up, so re-optimize your builds next.'); }
   };
   const show = () => {
     const st = steps[i];
@@ -1072,7 +1088,7 @@ function checkIn() {
       h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((i + 1) / steps.length * 100)}%` })),
       h('div', { class: 'row' },
         h('button', { class: 'secondary', onclick: () => { if (i === 0) close(); else { read(); i--; show(); } } }, i === 0 ? 'Cancel' : 'Back'),
-        h('button', { onclick: next }, i === steps.length - 1 ? 'Save and plan' : 'Next')));
+        h('button', { onclick: next }, i === steps.length - 1 ? 'Done' : 'Next')));
     input.focus(); input.select();
   };
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
@@ -1095,7 +1111,7 @@ function accountTab() {
 
   return [
     h('section', { class: 'card checkin' },
-      h('p', { class: 'small' }, 'Back from a session? Check in steps through your level, EXP, floor, banked time and fragments, then plans.'),
+      h('p', { class: 'small' }, 'Back from a session? Check in steps through your level, EXP, floor, banked time and fragments.'),
       h('div', { class: 'row' },
         h('button', { onclick: checkIn }, 'Check in'),
         h('button', { class: 'secondary', onclick: goPlan }, 'Update plan'))),

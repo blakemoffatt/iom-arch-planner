@@ -53,6 +53,7 @@ export async function plan(pool, account, build, goal, {
   const target = goalMetric(goal, acc).floor ?? (acc.current_max_floor | 0) + 1;
   const progress = (msg) => onProgress && onProgress(msg, until > 0 ? Math.min(1, t / until) : 0);
   let atBank = null, reachedAt = null;
+  let rows = null, spent = null;   // last upgrade ranking, and the currency spent since
   const snapshot = () => ({ t, level: acc.arch_level, exp, earned: { ...earned }, holdings: { ...hold },
     steps: steps.length, rates: r });
 
@@ -84,8 +85,18 @@ export async function plan(pool, account, build, goal, {
     // Best purchase per currency that's affordable before the bank ends; take the earliest.
     let buy = null;
     if (purchases) {
-      progress(`Ranking upgrades (step ${steps.length + 1})…`);
-      const ranked = await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false });
+      // Rank every upgrade at the start and after a level-up; after a purchase, re-rank only the
+      // currency just spent (other gains barely move between single purchases).
+      if (!rows) {
+        progress(`Ranking upgrades (step ${steps.length + 1})…`);
+        rows = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false })).rows;
+      } else if (spent) {
+        progress(`Re-ranking ${spent} upgrades (step ${steps.length + 1})…`);
+        const fresh = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false, currency: spent })).rows;
+        rows = [...rows.filter((x) => x.cost.currency !== spent), ...fresh];
+      }
+      spent = null;
+      const ranked = { rows };
       // Skip clear-but-tiny gains: under 1/4 of the best gain per unit in that currency
       // (affordable or not). Saving up beats spending on them.
       const top = new Map();
@@ -128,6 +139,7 @@ export async function plan(pool, account, build, goal, {
       // Level up: one more stat point, placed where it helps the goal most.
       exp = Math.max(0, exp - expToNext(acc.arch_level));
       acc.arch_level += 1;
+      rows = null;   // new stats change every gain: re-rank everything next
       progress(`Level ${acc.arch_level}: choosing a stat…`);
       const st = await rank(pool, acc, b, goal, { maxSeeds, upgrades: false, lookahead: false });
       const pick = st.rows.slice().sort((x, y) => y.gain - x.gain)[0];
@@ -139,6 +151,7 @@ export async function plan(pool, account, build, goal, {
       const row = buy.row;
       hold[row.cost.currency] = Math.max(0, (hold[row.cost.currency] || 0) - row.cost.amount);
       acc.upgrade_levels[row.id] = row.to;
+      spent = row.cost.currency;
       steps.push({ t, type: 'buy', id: row.id, name: row.name, from: row.from, to: row.to, cost: row.cost,
         gain: row.gain, half95: row.half95, relative: row.relative });
     } else {

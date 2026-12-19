@@ -1,12 +1,14 @@
 // Local-search optimizer for a build's stat split.
 //
 // From a split, try every move of one or two points between stats (one-to-one, one stat to two,
-// two stats to one), all on shared seeds against the current split. Take the best clearly positive
-// move and repeat until none is. Do that from the build's own split and a few other starts (other
+// two stats to one), all on shared seeds against the current split: first a quick pass on a few
+// runs to shortlist, then the shortlist precisely. Take the best clearly positive move and repeat
+// until none is. Do that from the build's own split and a few other starts (other
 // saved builds, an even spread), then compare the finishers against the starting build.
 import { STATS, statCaps, statBudget } from './gamedata.js';
 import { engineState } from './account.js';
-import { compare, DEFAULTS, Cancelled } from './sim.js';
+import { compare, DEFAULTS, Cancelled, BLOCK } from './sim.js';
+import { effects } from './effects.js';
 import { Z99 } from './stats.js';
 import { goalMetric, describe } from './roi.js';
 
@@ -72,6 +74,7 @@ export function neighbours(account, stats) {
 export async function optimize(pool, account, build, goal, {
   starts = [], minSeeds = DEFAULTS.minSeeds, maxSeeds = DEFAULTS.maxSeeds,
   timeLimitMs = 120000, onProgress = null, isCancelled = () => false,
+  quickSeeds = BLOCK, shortlist = 6,
 } = {}) {
   const t0 = performance.now();
   const metric = goalMetric(goal, account);
@@ -110,8 +113,12 @@ export async function optimize(pool, account, build, goal, {
       if (late()) { timedOut = true; break; }
       const opts = neighbours(account, s).map((o) => ({ ...o, state: state(o.stats) }));
       if (onProgress) onProgress({ label, start: i, of: n, moves: moves.length, options: opts.length, elapsed: performance.now() - t0 });
-      const res = await compare(pool, state(s), opts, metric, { minSeeds, maxSeeds, decide });
+      // Quick pass: every nearby split on a few shared runs; keep the most promising few.
+      const quick = await compare(pool, state(s), opts, metric, { minSeeds: quickSeeds, maxSeeds: quickSeeds });
       checked += opts.length;
+      const keep = new Set(quick.sort((x, y) => y.diff - x.diff).slice(0, shortlist).map((r) => r.key));
+      const short = opts.filter((o) => keep.has(o.key));
+      const res = await compare(pool, state(s), short, metric, { minSeeds, maxSeeds, decide });
       const byKey = new Map(opts.map((o) => [o.key, o]));
       const best = res.filter((r) => r.status === 'clear' && r.diff > 0).sort((x, y) => y.diff - x.diff)[0];
       if (!best) break;
@@ -158,7 +165,10 @@ export async function optimize(pool, account, build, goal, {
     r.desc = f.desc || null;
   }
   const better = changed.filter((f) => f.result.diff > 0).sort((x, y) => y.result.diff - x.result.diff)[0];
+  // Everything else the better split changes (EXP, each fragment, floor push).
+  const fx = better ? await effects(pool, state(startStats), state(better.run.stats), maxSeeds, (account.current_max_floor | 0) + 1) : null;
   return {
+    effects: fx,
     metric, goal, start: startStats,
     best: better ? better.run.stats : startStats,
     bestRun: better ? better.run : null,
