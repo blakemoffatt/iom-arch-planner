@@ -1,6 +1,6 @@
 // Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
 import { fromOptimizerExport, engineState, accountDiffs, newBuild, unassigned } from '../src/account.js';
-import { upgradeName, expToNext, nextCost, upgradeLock, statBudget } from '../src/gamedata.js';
+import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps } from '../src/gamedata.js';
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
@@ -8,6 +8,7 @@ import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
+import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 
 const out = document.getElementById('out');
 let passed = 0, failed = 0;
@@ -214,6 +215,30 @@ await test('Which build: EXP build reaches level 31 first, Rare build earns more
   const [e2, r2] = rare.rows;
   return { ok: lvl.best.eta === 'e' && lvl.best.xp === 'e' && rare.best.eta === 'r' && rare.best.rare === 'r' && r2.eta < e2.eta,
     detail: `level 31: ${Math.round(e.eta)} s vs ${Math.round(r.eta)} s; 15 Rare: ${Math.round(e2.eta)} s vs ${Math.round(r2.eta)} s` };
+});
+
+// ---- optimizer (step 5) ----
+await test('Optimizer moves: same total, within caps, no duplicates; even split fills the budget', () => {
+  const a = imported.lvl30_exp.account, st = imported.lvl30_exp.stats;
+  const ns = neighbours(a, st);
+  const caps = statCaps(a);
+  const total = (x) => Object.values(x).reduce((p, q) => p + q, 0);
+  const ok = ns.every((n) => total(n.stats) === total(st) && Object.entries(n.stats).every(([k, v]) => v >= 0 && v <= caps[k]))
+    && new Set(ns.map((n) => n.key)).size === ns.length;
+  const ev = evenSplit(a);
+  const fit = fitSplit(a, { Str: 60, Agi: 0, Per: 0, Int: 0, Luck: 0, Div: 0, Corr: 0 });
+  return { ok: ok && total(ev) === statBudget(a) && fit.Str === 30,
+    detail: `${ns.length} moves from ${JSON.stringify(st)}; even ${JSON.stringify(ev)}` };
+});
+await test('Optimizer from the imported EXP build (goal EXP): improves on it or confirms it', async () => {
+  const a = imported.lvl30_exp.account, b = { stats: imported.lvl30_exp.stats };
+  const o = await optimize(pool, a, b, 'exp', { starts: [{ label: 'Rare build', stats: imported.lvl30_rare.stats }], timeLimitMs: 300000 });
+  const total = (x) => Object.values(x).reduce((p, q) => p + q, 0);
+  const caps = statCaps(a);
+  const valid = total(o.best) === statBudget(a) && Object.entries(o.best).every(([k, v]) => v >= 0 && v <= caps[k]);
+  const verdict = o.gain ? `${JSON.stringify(o.best)} ${(o.gain.gain * 100).toFixed(2)}% ± ${(o.gain.half95 * 100).toFixed(2)} (${o.clear ? 'clear' : 'not clear'})` : 'confirmed: no clearly better split nearby';
+  return { ok: valid && !o.timedOut && (!o.gain || o.gain.gain > 0),
+    detail: `${verdict}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
 });
 
 // ---- codes ----

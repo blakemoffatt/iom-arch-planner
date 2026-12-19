@@ -165,3 +165,10 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .cmp-detail { grid-column: 1 / -1; }
 .cmp-row .small-btn { grid-column: 1 / -1; justify-self: start; margin: 4px 0 0; }
 .best-val { font-weight: 700; color: var(--fg, inherit); }
+
+/* Optimizer */
+.opt { margin: 10px 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.opt p { margin: 4px 0; }
+.opt .row { margin-top: 6px; }
+.progress { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 8px 0; }
+.progress > div { height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }

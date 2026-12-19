@@ -15,6 +15,7 @@ import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { plan as runPlanner } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
+import { optimize, evenSplit } from '../src/optimize.js';
 
 // ---- small helpers ------------------------------------------------------------------------
 function h(tag, props, ...kids) {
@@ -350,6 +351,101 @@ function buildsTab() {
   return out;
 }
 
+// ---- Optimizer (per build) -------------------------------------------------------------------
+const optState = { buildId: null, key: null, running: false, cancelled: false, progress: null, result: null, error: null };
+const optKey = (a, b) => [getPool().prepare(engineState(a, b.stats)).hash, b.goal, D().settings.maxSeeds,
+  D().builds.map((x) => `${x.id}:${STATS.map((s) => x.stats[s] | 0).join('-')}`).join(','), a.current_max_floor].join('|');
+
+async function runOptimize(a, b) {
+  const d = D();
+  const key = optKey(a, b);
+  Object.assign(optState, { buildId: b.id, key, running: true, cancelled: false, progress: null, result: null, error: null });
+  render();
+  const starts = [
+    ...d.builds.filter((x) => x.id !== b.id).map((x) => ({ label: x.name, stats: x.stats })),
+    { label: 'Even spread', stats: evenSplit(a) },
+  ];
+  const t0 = performance.now();
+  const limit = (d.settings.optSeconds || 120) * 1000;
+  const tick = () => {
+    const el = document.getElementById('opt-status');
+    const bar = document.getElementById('opt-bar');
+    const p = optState.progress;
+    if (el && p) el.textContent = `Start ${p.start + 1} of ${p.of} (${p.label}): ${p.moves} move${p.moves === 1 ? '' : 's'} taken, checking ${p.options} nearby splits…`;
+    if (bar) bar.style.width = `${Math.min(100, (performance.now() - t0) / limit * 100)}%`;
+  };
+  const timer = setInterval(tick, 250);
+  try {
+    const result = await optimize(getPool(), a, b, b.goal, {
+      starts, maxSeeds: d.settings.maxSeeds, timeLimitMs: limit,
+      isCancelled: () => optState.cancelled || optState.buildId !== b.id,
+      onProgress: (p) => { optState.progress = p; tick(); },
+    });
+    if (optState.buildId !== b.id) return;
+    Object.assign(optState, { running: false, result });
+  } catch (e) {
+    if (optState.buildId !== b.id) return;
+    optState.running = false;
+    if (!(e instanceof Cancelled)) optState.error = e.message; else optState.buildId = null;
+  } finally { clearInterval(timer); }
+  if (ui.tab === 'builds') render();
+}
+
+const splitText = (s) => STATS.filter((k) => s[k]).map((k) => `${k} ${s[k]}`).join(' · ');
+const splitDiff = (from, to) => STATS.filter((k) => (from[k] | 0) !== (to[k] | 0))
+  .map((k) => `${k} ${from[k] | 0}→${to[k] | 0}`).join(', ');
+
+function optimizePanel(a, b) {
+  if (optState.buildId !== b.id) return null;
+  const metric = goalMetric(b.goal, a);
+  if (optState.running) {
+    return h('div', { class: 'opt' },
+      h('p', { class: 'small', id: 'opt-status' }, 'Starting…'),
+      h('div', { class: 'progress' }, h('div', { id: 'opt-bar' })),
+      h('button', { class: 'secondary small-btn', onclick: () => { optState.cancelled = true; } }, 'Stop'));
+  }
+  if (optState.error) return h('p', { class: 'warn small' }, `Optimizer failed: ${optState.error}`);
+  const o = optState.result;
+  if (!o) return null;
+  const stale = optState.key !== optKey(a, b);
+  const close = h('button', { class: 'secondary small-btn', onclick: () => { optState.buildId = null; render(); } }, 'Close');
+  const runs = details(`opt-runs-${b.id}`, 'What it tried',
+    o.runs.map((r) => h('p', { class: 'small' }, h('strong', {}, `From ${r.label}: `),
+      r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`).join(', ') : 'no clearly better move',
+      ` → ${splitText(r.stats)}`, r.desc ? ` · ${gainText(r.desc, metric)} vs this build` : '')),
+    h('p', { class: 'muted tiny' }, `${fmt(o.checked)} splits checked in ${fmt(o.ms / 1000, 1)} s${o.timedOut ? ' (stopped at the time limit)' : ''}.`));
+  if (!o.gain || !o.clear) {
+    return h('div', { class: 'opt' + (stale ? ' stale' : '') },
+      h('p', { class: 'small' }, h('strong', {}, 'No clearly better split found. '),
+        o.gain ? `The best one tried (${splitDiff(o.start, o.best)}) was ${gainText(o.gain, metric)}, within the noise.` : 'This build looks like a local best for its goal.'),
+      runs, h('div', { class: 'row wrap' }, close));
+  }
+  return h('div', { class: 'opt' + (stale ? ' stale' : '') },
+    stale ? h('p', { class: 'warn small' }, 'The build or account changed since this ran.') : null,
+    h('p', { class: 'small' }, h('strong', {}, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`)),
+    h('p', { class: 'small' }, `${splitDiff(o.start, o.best)}`),
+    h('p', { class: 'muted tiny' }, splitText(o.best)),
+    runs,
+    h('div', { class: 'row wrap' },
+      h('button', { class: 'small-btn', disabled: stale, onclick: () => {
+        optState.buildId = null;
+        change(`${b.name}: optimized split`, (d) => {
+          const x = d.builds.find((y) => y.id === b.id);
+          x.stats = { ...o.best }; x.reoptimize = false; x.made_at_level = d.account.arch_level;
+        });
+      } }, 'Replace this split'),
+      h('button', { class: 'secondary small-btn', disabled: stale, onclick: () => {
+        const name = prompt('Name for the new build', `${b.name} (optimized)`);
+        if (name == null) return;
+        optState.buildId = null;
+        change(`Added ${name}`, (d) => {
+          const src = d.builds.find((y) => y.id === b.id);
+          d.builds.splice(d.builds.indexOf(src) + 1, 0, newBuild(name.trim() || `${b.name} (optimized)`, b.goal, { ...o.best }, d.account));
+        });
+      } }, 'Save as new build'),
+      close));
+}
+
 function buildCard(a, b) {
   const caps = statCaps(a), left = unassigned(a, b), over = overCap(a, b);
   const shown = STATS.filter((s) => caps[s] > 0 || b.stats[s]);
@@ -375,10 +471,14 @@ function buildCard(a, b) {
       h('button', { class: 'step', 'aria-label': `${s} plus`, disabled: left <= 0 || b.stats[s] >= caps[s], onclick: () => setStat(s, 1) }, '+'),
       h('span', { class: 'muted tiny' }, `/${caps[s]}`)))),
     ratesEl,
+    optimizePanel(a, b),
     h('div', { class: 'row wrap actions' },
       h('select', { 'aria-label': 'Goal', onchange: (e) => change(`${b.name}: goal ${GOALS[e.target.value].label}`,
         (d) => { d.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
       Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === b.goal }, g.label))),
+      h('button', { class: 'small-btn', disabled: optState.running || left < 0 || over.length > 0,
+        title: 'Search nearby stat splits for a better one for this goal',
+        onclick: () => runOptimize(a, b) }, 'Optimize'),
       h('button', { class: 'secondary small-btn', onclick: () => {
         const name = prompt('Rename build', b.name);
         if (name && name.trim()) change(`Renamed to ${name.trim()}`, (d) => { d.builds.find((x) => x.id === b.id).name = name.trim(); });
@@ -889,7 +989,8 @@ function settingsTab() {
     h('section', { class: 'card' }, h('h2', {}, 'Import'), importBox()),
     h('section', { class: 'card' }, h('h2', {}, 'Simulation'),
       h('label', { class: 'field' }, h('span', {}, 'Runs for build rates'), seedsSel('rateSeeds', [10000, 20000, 50000])),
-      h('label', { class: 'field' }, h('span', {}, 'Most runs per comparison (upgrade rankings, later steps)'), seedsSel('maxSeeds', [10000, 20000, 40000])),
+      h('label', { class: 'field' }, h('span', {}, 'Most runs per comparison (rankings, planner, optimizer)'), seedsSel('maxSeeds', [10000, 20000, 40000])),
+      h('label', { class: 'field' }, h('span', {}, 'Optimizer time limit (seconds)'), seedsSel('optSeconds', [60, 120, 300, 600])),
       h('p', { class: 'muted tiny' }, `${pool ? pool.size : Math.min(8, navigator.hardwareConcurrency || 4)} engine workers on this device.`)),
     h('section', { class: 'card' }, h('h2', {}, 'Reset'),
       h('p', { class: 'muted small' }, 'Deletes the account and builds saved on this device. Make a code first if you want a backup.'),
