@@ -159,20 +159,23 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .fresh.busy { color: var(--accent); }
 .stale-bar { justify-content: space-between; background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
 .stale-bar .small-btn { flex: none; margin: 0; }
-.step-row { display: grid; grid-template-columns: 6.5em 1fr auto; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.step-row { display: grid; grid-template-columns: 5.2em 1fr auto; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .step-row:last-child { border-bottom: 0; }
 .step-row.done { opacity: .55; }
 .step-row.end { border-top: 2px solid var(--line); }
 .step-t { color: var(--muted); font-size: .9rem; }
 .step-row .small-btn { margin: 0; flex: none; }
 
-/* Which build */
-.cmp-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: center; }
-.cmp-name { display: flex; gap: 8px; align-items: center; }
-.cmp-head { text-align: right; font-weight: 700; }
-.cmp-detail { grid-column: 1 / -1; }
-.cmp-row .small-btn { grid-column: 1 / -1; justify-self: start; margin: 4px 0 0; }
-.best-val { font-weight: 700; color: var(--fg, inherit); }
+/* Paths */
+.path-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; padding: 10px 0; border-top: 1px solid var(--line); align-items: baseline; }
+.path-row.chosen { background: linear-gradient(90deg, var(--accent-soft), transparent 80%); margin: 0 -16px; padding: 10px 16px; }
+.path-name .chip { margin-left: 6px; }
+.path-score { font-weight: 700; white-space: nowrap; }
+.path-detail { grid-column: 1 / -1; }
+.path-row .small-btn { grid-column: 1 / -1; justify-self: start; margin: 4px 0 0; flex: none; }
+.step-row.switch { background: var(--bg); margin: 0 -16px; padding: 10px 16px; }
+.cap-note { border-left: 3px solid var(--accent); padding-left: 8px; }
+.fresh .progress { margin: 6px 0 0; }
 
 /* Optimizer */
 .opt { margin: 10px 0; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }

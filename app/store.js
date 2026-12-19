@@ -8,7 +8,7 @@ export function freshData() {
   return {
     app: 'arch-planner', version: DATA_VERSION,
     account: null, builds: [], activeBuildId: null,
-    settings: { rateSeeds: 20000, maxSeeds: 20000, planPurchases: true, compareGoal: 'exp', compareAmount: 10, optSeconds: 120 },
+    settings: { rateSeeds: 20000, maxSeeds: 20000, planPurchases: true, compareGoal: 'exp', compareAmount: 10, optSeconds: 120, planSwitches: true, planContinue: null },
     log: [], logOpen: null,
   };
 }

@@ -8,6 +8,7 @@ import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
+import { comparePaths } from '../src/paths.js';
 import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
@@ -216,6 +217,35 @@ await test('Which build: EXP build reaches level 31 first, Rare build earns more
   const [e2, r2] = rare.rows;
   return { ok: lvl.best.eta === 'e' && lvl.best.xp === 'e' && rare.best.eta === 'r' && rare.best.rare === 'r' && r2.eta < e2.eta,
     detail: `level 31: ${Math.round(e.eta)} s vs ${Math.round(r.eta)} s; 15 Rare: ${Math.round(e2.eta)} s vs ${Math.round(r2.eta)} s` };
+});
+
+// ---- paths for a bank (planning rework) ----
+await test('Planner places a build\'s unplaced points first', async () => {
+  const a = imported.lvl30_exp.account;
+  const st = { ...imported.lvl30_exp.stats };
+  const s0 = Object.keys(st).find((k) => st[k] > 0);
+  st[s0] -= 1;
+  const p = await plan(pool, a, { stats: st }, 'exp', { bank: 1000, purchases: false });
+  const pts = p.steps.filter((s) => s.type === 'point');
+  const used = Object.values(p.end.stats).reduce((x, y) => x + y, 0);
+  return { ok: pts.length === 1 && used === statBudget(a) && pts[0].t === 0,
+    detail: `took 1 from ${s0}, placed it in ${pts[0] && pts[0].stat}` };
+});
+await test('Paths: each build alone plus switches, scored by time to a shared level', async () => {
+  const a = { ...imported.lvl30_exp.account, holdings: { ...imported.lvl30_exp.account.holdings, rare: 8 } };
+  const builds = [{ id: 'e', name: 'EXP', goal: 'exp', stats: imported.lvl30_exp.stats },
+    { id: 'r', name: 'Rare', goal: 'rare', stats: imported.lvl30_rare.stats }];
+  const t0 = performance.now();
+  const res = await comparePaths(pool, a, builds, { bank: 40000, rateSeeds: 10000, maxSeeds: 10000, continueWith: 'e', switches: 2 });
+  const ms = performance.now() - t0;
+  const sorted = res.paths.every((p, i) => i === 0 || res.paths[i - 1].totalTime <= p.totalTime);
+  const hy = res.paths.filter((p) => p.segments.length === 2);
+  const chained = hy.every((p) => p.segments[1].plan.start.level === p.segments[0].plan.end.level);
+  const ordered = res.paths.every((p) => p.steps.every((s, i) => i === 0 || p.steps[i - 1].t <= s.t + 1e-6));
+  return { ok: res.paths.length >= 2 && sorted && chained && ordered && Number.isFinite(res.best.totalTime)
+      && res.milestone > Math.max(...res.paths.map((p) => p.end.level)) - 1,
+    detail: `${res.paths.length} paths in ${(ms / 1000).toFixed(1)} s; level ${res.milestone}: `
+      + res.paths.map((p) => `${p.label} ${Math.round(p.totalTime).toLocaleString()} s`).join('; ') };
 });
 
 // ---- optimizer (step 5) ----

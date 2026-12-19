@@ -5,7 +5,7 @@
 // earliest such purchase or level-up, add what was earned meanwhile, apply it, re-simulate, repeat.
 // Earnings between events are expected values (rate × time). Gems aren't earned in Arch.
 import { rate, reach, COL } from './stats.js';
-import { engineState } from './account.js';
+import { engineState, unassigned } from './account.js';
 import { expToNext, FRAGS } from './gamedata.js';
 import { rank, goalMetric } from './roi.js';
 import { RATE_SEEDS } from './rates.js';
@@ -30,6 +30,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
  * Plans a bank. Returns { steps, end, earned, start, nextLevelAt, goal }.
  * steps: { t, type: 'buy', id, name, from, to, cost, gain, half95, relative }
  *      | { t, type: 'level', level, stat, gain }
+ *      | { t: 0, type: 'point', stat, gain }   (a point the build hadn't placed yet, placed at the start)
  * nextLevelAt: banked seconds (from now) when the next level after the last one in the plan comes,
  * possibly after the bank ends.
  */
@@ -54,6 +55,16 @@ export async function plan(pool, account, build, goal, {
   let atBank = null, reachedAt = null;
   const snapshot = () => ({ t, level: acc.arch_level, exp, earned: { ...earned }, holdings: { ...hold },
     steps: steps.length, rates: r });
+
+  // Points the build hasn't placed (e.g. a build made before a level-up): place them first.
+  for (let k = unassigned(acc, b); k > 0; k--) {
+    progress('Placing unplaced stat points…');
+    const st = await rank(pool, acc, b, goal, { maxSeeds, upgrades: false, lookahead: false });
+    const pick = st.rows.slice().sort((x, y) => y.gain - x.gain)[0];
+    if (!pick) break;
+    b.stats[pick.stat] += 1;
+    steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain });
+  }
 
   let r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
   const start = { ...r, level: acc.arch_level };
