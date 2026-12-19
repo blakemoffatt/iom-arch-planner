@@ -1,13 +1,20 @@
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f6f5f2; --fg: #1d1d1f; --muted: #6b6b70; --card: #ffffff; --line: #e3e1dc;
-  --accent: #2f6fdf; --accent-soft: #e6eefc; --ok: #1f8a4c; --bad: #c0392b; --warn-bg: #fff4dc; --warn-fg: #7a5200;
+  --accent: #2f6fdf; --accent-soft: #e6eefc; --ok: #1f8a4c; --ok-soft: #e3f5ea; --bad: #c0392b; --warn-bg: #fff4dc; --warn-fg: #7a5200;
   --radius: 12px;
 }
+/* Dark: chosen in Settings, or following the phone when set to Auto. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151517; --fg: #ececee; --muted: #9a9aa2; --card: #1f1f23; --line: #2e2e34;
+  --accent: #6c9cff; --accent-soft: #23304d; --ok: #4cc27f; --ok-soft: #18352a; --bad: #ff6b5b; --warn-bg: #3a2f17; --warn-fg: #ffd58a;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #151517; --fg: #ececee; --muted: #9a9aa2; --card: #1f1f23; --line: #2e2e34;
-    --accent: #6c9cff; --accent-soft: #23304d; --ok: #4cc27f; --bad: #ff6b5b; --warn-bg: #3a2f17; --warn-fg: #ffd58a;
+    --accent: #6c9cff; --accent-soft: #23304d; --ok: #4cc27f; --ok-soft: #18352a; --bad: #ff6b5b; --warn-bg: #3a2f17; --warn-fg: #ffd58a;
   }
 }
 * { box-sizing: border-box; }
@@ -39,6 +46,9 @@ main { padding: 12px 16px; }
   padding: 14px 16px; margin-bottom: 12px;
 }
 .card h2 { font-size: 1.08rem; margin: 0 0 6px; }
+.checkin .row button { flex: 1; }
+.big-label { font-size: 1.1rem !important; color: var(--fg) !important; font-weight: 700; }
+.checkin-dlg input { font-size: 1.4rem; text-align: center; }
 .card h3 { font-size: .98rem; margin: 14px 0 6px; }
 .card p { margin: 6px 0; }
 .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
@@ -95,8 +105,14 @@ textarea { font: 12px/1.4 ui-monospace, Menlo, monospace; margin-top: 8px; resiz
 .stat { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .stat-name { font-weight: 700; min-width: 0; }
 .stepper { display: flex; align-items: center; gap: 6px; flex: none; }
-.stepper .step { width: 34px; height: 34px; }
-input.step-in { width: 3.6em; padding: 6px 4px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rocker { display: flex; flex-direction: column; width: 34px; height: 52px; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--accent); background: var(--accent-soft); flex: none; }
+.rocker button { flex: 1; width: 100%; margin: 0; padding: 0; border-radius: 0; background: transparent; color: var(--accent);
+  font-size: .8rem; line-height: 1; }
+.rocker button + button { border-top: 1px solid var(--accent); }
+.rocker button:active:not(:disabled) { background: var(--accent); color: #fff; }
+input.step-in { width: 3.4em; height: 40px; padding: 4px; text-align: center; font-weight: 700; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.step-cap { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 2.1em; }
 .pm { white-space: nowrap; }
 .stat-val { min-width: 2.2em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 
@@ -133,9 +149,8 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .dlg ul { padding-left: 20px; }
 
 /* Upgrades (rankings) */
-.chip-ok { background: #e3f5ea; color: var(--ok); }
+.chip-ok { background: var(--ok-soft); color: var(--ok); }
 .chip-muted { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
-@media (prefers-color-scheme: dark) { .chip-ok { background: #18352a; } }
 .chip { margin-left: 6px; vertical-align: 1px; }
 .strong { font-weight: 700; }
 .stale { opacity: .6; }
@@ -196,3 +211,11 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .log-line .strong { font-weight: 700; }
 .log-entry .small-btn { margin-top: 6px; }
 .note-input { width: 100%; margin: 6px 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--fg); font: inherit; }
+
+/* Winners and losers */
+.good { color: var(--ok); }
+.bad { color: var(--bad); }
+.meh { color: var(--warn-fg); }
+.path-row.best { background: linear-gradient(90deg, var(--ok-soft), transparent 80%); margin: 0 -16px; padding: 10px 16px; }
+.path-row.best.chosen { box-shadow: inset 3px 0 0 var(--ok); }
+.path-row.chosen:not(.best) { box-shadow: inset 3px 0 0 var(--accent); }

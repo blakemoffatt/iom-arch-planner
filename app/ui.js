@@ -57,17 +57,19 @@ const relRange = (half, value) => {
   return `${r < 1 ? fmt(r, 1) : fmt(r)}%`;
 };
 
-/** − [number] + for a whole number. Typing sets it directly; the buttons step by 1. */
-function stepper(value, onSet, { min = 0, max = Infinity, label = '' } = {}) {
+/** [▲▼ rocker][number] /cap for a whole number. Typing sets it directly; the rocker steps by 1. */
+function stepper(value, onSet, { min = 0, max = Infinity, label = '', cap = null } = {}) {
   const clamp = (v) => Math.min(max, Math.max(min, v));
   return h('div', { class: 'stepper' },
-    h('button', { class: 'step', type: 'button', 'aria-label': `${label} minus one`, disabled: value <= min, onclick: () => onSet(clamp(value - 1)) }, '−'),
+    h('div', { class: 'rocker' },
+      h('button', { type: 'button', 'aria-label': `${label} plus one`, disabled: value >= max, onclick: () => onSet(clamp(value + 1)) }, '▲'),
+      h('button', { type: 'button', 'aria-label': `${label} minus one`, disabled: value <= min, onclick: () => onSet(clamp(value - 1)) }, '▼')),
     h('input', { type: 'number', inputmode: 'numeric', class: 'step-in', value, min, max: Number.isFinite(max) ? max : null,
       'aria-label': label, onchange: (e) => {
         const v = parseInt(e.target.value, 10);
         if (Number.isFinite(v) && clamp(v) !== value) onSet(clamp(v)); else e.target.value = value;
       } }),
-    h('button', { class: 'step', type: 'button', 'aria-label': `${label} plus one`, disabled: value >= max, onclick: () => onSet(clamp(value + 1)) }, '+'));
+    cap != null ? h('span', { class: 'step-cap' }, `/${cap}`) : null);
 }
 
 // Tapping a box selects what's in it, so typing replaces it.
@@ -135,7 +137,7 @@ function dialog(title, body, buttons) {
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['upgrades', 'Upgrades'], ['builds', 'Builds'], ['plan', 'Plan'], ['log', 'Log'], ['account', 'Account'], ['settings', 'Settings'], ['help', 'Help']]
+    ? [['account', 'Account'], ['builds', 'Builds'], ['plan', 'Plan'], ['upgrades', 'Upgrades'], ['log', 'Log'], ['settings', 'Settings'], ['help', 'Help']]
     : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
 }
 
@@ -352,7 +354,7 @@ function optimizePanel(a, b) {
   }
   return h('div', { class: 'opt' + (stale ? ' stale' : '') },
     stale ? h('p', { class: 'warn small' }, 'The build or account changed since this ran.') : null,
-    h('p', { class: 'small' }, h('strong', {}, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`)),
+    h('p', { class: 'small' }, h('strong', { class: 'good' }, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`)),
     h('p', { class: 'small' }, `${splitDiff(o.start, o.best)}`),
     h('p', { class: 'muted tiny' }, splitText(o.best)),
     runs,
@@ -396,15 +398,16 @@ function buildCard(a, b) {
     h('div', { class: 'card-head' },
       h('div', {}, h('h2', {}, b.name),
         h('p', { class: 'muted small' }, `${GOALS[b.goal]?.label || b.goal}`,
-          b.made_at_level && b.made_at_level !== a.arch_level ? ` · made at level ${b.made_at_level}` : '')),
+          '')),
       left !== 0 ? h('span', { class: 'chip ' + (left > 0 ? 'chip-accent' : 'chip-bad') },
         left > 0 ? `${left} point${left > 1 ? 's' : ''} to place` : `${-left} over budget`) : null),
-    b.reoptimize ? h('p', { class: 'warn small' }, 'Re-optimize suggested: you’ve levelled up since this split was made.') : null,
+    b.reoptimize ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up since this split was optimized. Tap Optimize below to check it.'),
+      h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.join(', ')}`) : null,
     capNote(a, b, caps),
     h('div', { class: 'stats' }, shown.map((s) => h('div', { class: 'stat' },
-      h('span', { class: 'stat-name' }, STAT_LABELS[s], h('span', { class: 'muted tiny' }, ` max ${caps[s]}`)),
-      stepper(b.stats[s] | 0, (v) => setStat(s, v), { max: caps[s], label: STAT_LABELS[s] })))),
+      h('span', { class: 'stat-name' }, STAT_LABELS[s]),
+      stepper(b.stats[s] | 0, (v) => setStat(s, v), { max: caps[s], label: STAT_LABELS[s], cap: caps[s] })))),
     ratesEl,
     optimizePanel(a, b),
     h('div', { class: 'row wrap actions' },
@@ -587,7 +590,7 @@ function rankRow(row, ctx) {
         verdict(row)),
       h('div', { class: 'muted tiny' }, isStat ? '1 stat point' : cost(row.cost), ' · ', when)),
     h('div', { class: 'rank-gain num' },
-      h('div', { class: row.clearGain ? 'strong' : '' }, gainText(row, metric)),
+      h('div', { class: row.clearGain ? 'strong good' : row.clearLoss ? 'bad' : '' }, gainText(row, metric)),
       h('div', { class: 'muted tiny' }, rangeText(row, metric))),
     isStat
       ? (ctx.unassigned > 0 ? h('div', { class: 'rank-ctl' }, h('button', { class: 'secondary small-btn', onclick: () => placed(row, b) }, 'Placed')) : null)
@@ -595,7 +598,7 @@ function rankRow(row, ctx) {
         h('button', { class: 'link small', title: 'Bought in game: raise the level and take the cost out of your fragments', onclick: () => bought(row) }, 'Bought'),
         h('span', { class: 'muted tiny' }, 'Level'),
         stepper(row.from, (v) => setAcc(`#${row.id} level ${v}`, (x) => { x.upgrade_levels[row.id] = v; }),
-          { max: upgradeCap(row.id, a), label: row.name })),
+          { max: upgradeCap(row.id, a), label: row.name, cap: upgradeCap(row.id, a) })),
     look.length ? h('div', { class: 'rank-ahead tiny' }, look.map((x) => h('div', {},
       `+${x.levels} levels (${x.from}→${x.to}): ${gainText(x, metric)} ${rangeText(x, metric)} for ${cost(x.cost)}, better per ${CURRENCY_LABELS[x.cost.currency]} than +1 `,
       h('button', { class: 'link', onclick: () => bought(x) }, `Bought +${x.levels}`)))) : null);
@@ -722,14 +725,22 @@ function pathRow(p, res, chosenId, d) {
   const isBest = p === res.best, isChosen = p.id === chosenId;
   const score = !Number.isFinite(p.totalTime) ? `not reached`
     : isBest ? secs(p.totalTime) : `+${secs(p.behind)}`;
-  return h('div', { class: 'path-row' + (isChosen ? ' chosen' : '') },
+  // Green for the most of something across paths, red for the least.
+  const tone = (k, text) => {
+    const vals = res.paths.map((x) => x.earned[k] || 0);
+    const hi = Math.max(...vals), lo = Math.min(...vals), v = p.earned[k] || 0;
+    const cls = res.paths.length < 2 || hi - lo < 1e-9 ? '' : v === hi ? 'good' : v === lo ? 'bad' : '';
+    return h('span', { class: cls }, text);
+  };
+  const worst = res.paths[res.paths.length - 1];
+  return h('div', { class: 'path-row' + (isChosen ? ' chosen' : '') + (isBest ? ' best' : '') },
     h('div', { class: 'path-name' }, h('strong', {}, p.label),
       isBest ? h('span', { class: 'chip chip-ok' }, 'Suggested') : null,
       isChosen && !isBest ? h('span', { class: 'chip chip-accent' }, 'Chosen') : null),
-    h('div', { class: 'path-score num' }, score),
-    h('div', { class: 'muted tiny path-detail' },
-      `Over the bank: ${fmt(earned.xp)} EXP · ${fmt(earned.com, 2)} Common · ${fmt(earned.rare, 2)} Rare`,
-      earned.epic >= 0.005 ? ` · ${fmt(earned.epic, 2)} Epic` : '',
+    h('div', { class: 'path-score num ' + (isBest ? 'good' : p === worst ? 'bad' : 'meh') }, score),
+    h('div', { class: 'muted tiny path-detail' }, 'Over the bank: ',
+      tone('xp', `${fmt(earned.xp)} EXP`), ' · ', tone('com', `${fmt(earned.com, 2)} Common`), ' · ', tone('rare', `${fmt(earned.rare, 2)} Rare`),
+      earned.epic >= 0.005 ? [' · ', tone('epic', `${fmt(earned.epic, 2)} Epic`)] : '',
       ` · ${buys} buy${buys === 1 ? '' : 's'} · ends level ${e.level} (${fmt(e.exp)} EXP)`),
     isChosen ? null : h('button', { class: 'secondary small-btn', onclick: () => { planState.chosen = p.id; render(); } }, 'Use this path'));
 }
@@ -1010,6 +1021,66 @@ function details(id, summary, ...kids) {
 
 const setAcc = (label, fn) => change(label, (d) => { fn(d.account); d.account.updated_at = new Date().toISOString(); }, { quiet: true });
 
+/** Opens the Plan tab and (re)plans if anything changed. */
+function goPlan() {
+  ui.tab = 'plan';
+  const d = D(), a = d.account;
+  const key = planKey(a, d);
+  if (a.banked_seconds > 0 && planState.key !== key && planState.running !== key) runPaths(key, a, d);
+  render();
+  window.scrollTo(0, 0);
+}
+
+/** One field at a time: level, EXP, floor, banked seconds, fragments. Then saves and plans. */
+function checkIn() {
+  const a = D().account;
+  const holdKeys = ['com', 'rare', 'epic', 'gems'].filter((k) => k !== 'gems' || a.holdings.gems > 0)
+    .concat(['leg', 'myth', 'div'].filter((k) => a.holdings[k] > 0));
+  const v = { level: a.arch_level, exp: a.current_exp || 0, floor: a.current_max_floor, banked: a.banked_seconds || 0,
+    ...Object.fromEntries(holdKeys.map((k) => [k, a.holdings[k] || 0])) };
+  const steps = [
+    { k: 'level', label: 'Arch level', int: true, min: 1 },
+    { k: 'exp', label: 'Current EXP', help: () => `of ${fmt(expToNext(v.level))} for level ${v.level + 1}` },
+    { k: 'floor', label: 'Max floor reached', int: true, min: 1 },
+    { k: 'banked', label: 'Banked seconds', int: true },
+    ...holdKeys.map((k) => ({ k, label: `${CURRENCY_LABELS[k]} held`, int: k === 'gems' })),
+  ];
+  let i = 0;
+  const dlg = h('dialog', { class: 'dlg checkin-dlg' });
+  const close = () => { if (dlg.open) dlg.close(); dlg.remove(); };
+  const save = () => {
+    change('Checked in', (d) => {
+      const x = d.account;
+      if (v.level > x.arch_level) for (const b of d.builds) b.reoptimize = true;
+      x.arch_level = v.level; x.current_exp = v.exp; x.current_max_floor = Math.max(1, v.floor); x.banked_seconds = v.banked;
+      for (const k of holdKeys) x.holdings[k] = v[k];
+      x.updated_at = new Date().toISOString();
+    });
+    close();
+    goPlan();
+  };
+  const show = () => {
+    const st = steps[i];
+    const input = h('input', { type: 'number', inputmode: st.int ? 'numeric' : 'decimal', value: v[st.k], min: st.min ?? 0, step: st.int ? 1 : 'any' });
+    const read = () => { const x = st.int ? parseInt(input.value, 10) : parseFloat(input.value); if (Number.isFinite(x)) v[st.k] = Math.max(st.min ?? 0, x); };
+    const next = () => { read(); if (i === steps.length - 1) save(); else { i++; show(); } };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
+    put(dlg,
+      h('p', { class: 'muted tiny' }, `Check in · ${i + 1} of ${steps.length}`),
+      h('label', { class: 'field' }, h('span', { class: 'big-label' }, st.label), input,
+        st.help ? h('span', { class: 'muted tiny' }, st.help()) : null),
+      h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((i + 1) / steps.length * 100)}%` })),
+      h('div', { class: 'row' },
+        h('button', { class: 'secondary', onclick: () => { if (i === 0) close(); else { read(); i--; show(); } } }, i === 0 ? 'Cancel' : 'Back'),
+        h('button', { onclick: next }, i === steps.length - 1 ? 'Save and plan' : 'Next')));
+    input.focus(); input.select();
+  };
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  show();
+}
+
 function accountTab() {
   const a = D().account;
   const need = expToNext(a.arch_level);
@@ -1023,6 +1094,11 @@ function accountTab() {
     || usedCurrencies.has(k) || a.holdings[k] > 0);
 
   return [
+    h('section', { class: 'card checkin' },
+      h('p', { class: 'small' }, 'Back from a session? Check in steps through your level, EXP, floor, banked time and fragments, then plans.'),
+      h('div', { class: 'row' },
+        h('button', { onclick: checkIn }, 'Check in'),
+        h('button', { class: 'secondary', onclick: goPlan }, 'Update plan'))),
     h('section', { class: 'card' }, h('h2', {}, 'Progress'),
       h('div', { class: 'field' }, h('span', {}, 'Arch level'),
         stepper(a.arch_level, setLevel, { min: 1, max: 999, label: 'Arch level' }),
@@ -1070,8 +1146,8 @@ function upgradesCard(a) {
       const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
       return h('div', { class: 'upg' },
         h('div', { class: 'upg-name' }, h('span', { class: 'muted' }, `#${id} `), upgradeName(id),
-          h('div', { class: 'muted tiny' }, `max ${cap} · `, nc ? `next ${cost(nc)}` : 'maxed')),
-        stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id) }));
+          h('div', { class: 'muted tiny' }, nc ? `next ${cost(nc)}` : 'maxed')),
+        stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id), cap }));
     })),
     locked.length ? details('acc-locked', `Locked upgrades (${locked.length})`,
       h('ul', { class: 'small muted' }, locked.map(([id, why]) => h('li', {}, `#${id} ${upgradeName(id)}: ${why}`)))) : null);
@@ -1095,6 +1171,11 @@ function settingsTab() {
       h('button', { onclick: async () => { out.value = await makeCode(store.data); copyBtn.disabled = false; } }, 'Make code'),
       out, copyBtn),
     h('section', { class: 'card' }, h('h2', {}, 'Import'), importBox()),
+    h('section', { class: 'card' }, h('h2', {}, 'Appearance'),
+      h('label', { class: 'field' }, h('span', {}, 'Theme'),
+        h('select', { onchange: (e) => change('Theme', (dd) => { dd.settings.theme = e.target.value; }, { quiet: true }) },
+          [['auto', 'Auto (follow the phone)'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
+            h('option', { value: v, selected: (d.settings.theme || 'auto') === v }, l))))),
     h('section', { class: 'card' }, h('h2', {}, 'Simulation'),
       h('label', { class: 'field' }, h('span', {}, 'Runs for build rates'), seedsSel('rateSeeds', [10000, 20000, 50000])),
       h('label', { class: 'field' }, h('span', {}, 'Most runs per comparison (rankings, planner, optimizer)'), seedsSel('maxSeeds', [10000, 20000, 40000])),
@@ -1133,8 +1214,18 @@ function helpTab() {
 }
 
 // ---- render --------------------------------------------------------------------------------
+function applyTheme() {
+  const t = D().settings.theme;
+  const root = document.documentElement;
+  if (t === 'light' || t === 'dark') root.dataset.theme = t; else delete root.dataset.theme;
+  const dark = t === 'dark' || (t !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = dark ? '#151517' : '#f6f5f2';
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+
 export function render() {
-  if (!ui.tab || !tabs().some(([id]) => id === ui.tab)) ui.tab = D().account ? 'upgrades' : 'setup';
+  applyTheme();
+  if (!ui.tab || !tabs().some(([id]) => id === ui.tab)) ui.tab = D().account ? 'account' : 'setup';
   const y = window.scrollY;
   ui.ratesEls.clear();
   const body = { setup: setupTab, plan: planTab, log: logTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
