@@ -2,7 +2,8 @@
 // compare, and whether a check-in looks like the game also ran in real time.
 //
 // Positions along a plan are kept as continuous totals so they can be compared and interpolated:
-//   t      banked seconds used since you started following
+//   t      seconds used since you started following: banked seconds, or with no bank (`real`)
+//          seconds of real-time play
 //   xpTot  Exp earned since then (across level-ups)
 //   gross  fragments held + fragments the plan has spent since then
 // What you hold is gross − spent, where spent counts the plan's purchases done so far.
@@ -30,6 +31,7 @@ export function newFollow(account, build, plan, { horizon, level }) {
   const now = new Date().toISOString();
   return {
     buildId: build.id, build: build.name, started: now, checked: now, horizon, level,
+    real: !(account.banked_seconds > 0), used: 0, clock: 0, segClock: 0,
     base: { bank: account.banked_seconds || 0, level: account.arch_level, exp: account.current_exp || 0, holdings: pick(account.holdings) },
     steps: plan.steps.map(strip),
     end: { t: plan.end.t, level: plan.end.level, exp: plan.end.exp, holdings: pick(plan.end.holdings) },
@@ -61,21 +63,23 @@ export function points(f) {
 export function expectedAt(f, done, used = null) {
   const P = points(f);
   const prev = P[done];
-  if (used == null) return { ...prev, bank: f.base.bank - prev.t };
+  const bankAt = (t) => (f.real ? 0 : f.base.bank - t);
+  if (used == null) return { ...prev, bank: bankAt(prev.t) };
   const nxt = P[Math.min(done + 1, P.length - 1)];
   const span = nxt.t - prev.t;
   const x = span > 0 ? Math.max(0, (used - prev.t) / span) : 0;
   const lerp = (p, q) => p + (q - p) * x;
   return {
-    t: used, bank: f.base.bank - used, xpTot: lerp(prev.xpTot, nxt.xpTot),
+    t: used, bank: bankAt(used), xpTot: lerp(prev.xpTot, nxt.xpTot),
     gross: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, lerp(prev.gross[k], nxt.gross[k])])), spent: { ...prev.spent },
   };
 }
 
-/** Your actual numbers as a position, with the plan's purchases so far (`spent`) counted. */
+/** Your actual numbers as a position, with the plan's purchases so far (`spent`) counted.
+ * v: { bank, level, exp, holdings }, plus `played` (seconds since the start) when there's no bank. */
 export function actualPoint(f, v, spent) {
   return {
-    t: f.base.bank - v.bank, bank: v.bank, xpTot: expBetween(f.base.level, f.base.exp, v.level, v.exp),
+    t: f.real ? v.played : f.base.bank - v.bank, bank: f.real ? 0 : v.bank, xpTot: expBetween(f.base.level, f.base.exp, v.level, v.exp),
     gross: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, (v.holdings[k] || 0) + spent[k]])), spent: { ...spent },
   };
 }
@@ -94,7 +98,8 @@ export function shown(f, p) {
 export function diffs(f, E, A) {
   const rel = (d, of) => (of > 0 ? d / of : null);
   const out = {
-    bank: { diff: A.bank - E.bank, rel: rel(A.bank - E.bank, E.t) },
+    // Time: getting there with less used is better (more bank left, or sooner in real time).
+    bank: { diff: E.t - A.t, rel: rel(E.t - A.t, E.t) },
     xp: { diff: A.xpTot - E.xpTot, rel: rel(A.xpTot - E.xpTot, E.xpTot) },
   };
   for (const k of FOLLOW_FRAGS) out[k] = { diff: A.gross[k] - E.gross[k], rel: rel(A.gross[k] - E.gross[k], E.gross[k] - f.base.holdings[k]) };
@@ -107,6 +112,7 @@ export function diffs(f, E, A) {
  * Returns null, or { key, actual, expected } for the worst one.
  */
 export function realTimeGains(f, prevE, prevA, newE, newA) {
+  if (f.real) return null;   // playing in real time is the plan
   const used = newA.t - prevA.t;
   const dt = newE.t - prevE.t;
   const level = shown(f, newA).level;

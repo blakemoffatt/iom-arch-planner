@@ -306,6 +306,23 @@ await test('Active mode: expected numbers per step, overshoot reads as on plan, 
     detail: `after step: ${JSON.stringify(e1)}; overshoot diffs ${JSON.stringify(Object.fromEntries(Object.entries(dx).map(([k, x]) => [k, +x.diff.toFixed(6)])))}; real-time: ${rt ? `${rt.key} ${rt.actual} vs ${rt.expected}` : 'none'}` };
 });
 
+await test('Active mode with no banked time: seconds played drive the comparison', () => {
+  const acc = { banked_seconds: 0, arch_level: 30, current_exp: 100, holdings: { com: 5, rare: 0, epic: 0 }, upgrade_levels: {} };
+  const p = { steps: [{ t: 1000, type: 'buy', id: 9, from: 21, to: 22, cost: { currency: 'com', amount: 23 },
+    after: { level: 30, exp: 200, holdings: { com: 0, rare: 1, epic: 0 } } }],
+  end: { t: 2000, level: 30, exp: 300, holdings: { com: 18, rare: 2, epic: 0 } } };
+  const f = newFollow(acc, { id: 'r', name: 'Rare', stats: {} }, p, { horizon: 2000, level: 31 });
+  const E = expectedAt(f, 1);
+  // Got there 100 sec late with the plan's numbers for 1,100 sec: behind on time only.
+  const A = actualPoint(f, { bank: 0, played: 1100, level: 30, exp: 210, holdings: { com: 1.8, rare: 1.1, epic: 0 } }, E.spent);
+  const dx = diffs(f, expectedAt(f, 1, 1100), A);
+  const lateAt = diffs(f, E, A);
+  const start = expectedAt(f, 0);
+  return { ok: f.real && E.bank === 0 && A.t === 1100 && Math.abs(dx.xp.diff) < 1e-6 && lateAt.bank.diff === -100
+      && realTimeGains(f, start, start, E, A) === null,
+    detail: `real ${f.real}; time diff at step ${lateAt.bank.diff} sec; Exp diff at time played ${dx.xp.diff.toFixed(6)}` };
+});
+
 // ---- results log (step 6) ----
 await test('Log: EXP between levels; a tracked bank counts purchases and what they cost', () => {
   const ok1 = Math.abs(expBetween(26, 200, 27, 0) - (expToNext(26) - 200)) < 1e-9
