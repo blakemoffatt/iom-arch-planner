@@ -64,7 +64,7 @@ export async function plan(pool, account, build, goal, {
     const pick = st.rows.slice().sort((x, y) => y.gain - x.gain)[0];
     if (!pick) break;
     b.stats[pick.stat] += 1;
-    steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain });
+    steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain, fx: pick.fx });
   }
 
   let r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
@@ -146,14 +146,14 @@ export async function plan(pool, account, build, goal, {
       if (pick) b.stats[pick.stat] += 1;
       steps.push({ t, type: 'level', level: acc.arch_level, stat: pick ? pick.stat : null,
         gain: pick ? pick.gain : 0, half95: pick ? pick.half95 : 0, relative: pick ? pick.relative : true,
-        clear: pick ? pick.clearGain : false });
+        clear: pick ? pick.clearGain : false, fx: pick ? pick.fx : null });
     } else if (buy && buy.wait <= dt) {
       const row = buy.row;
       hold[row.cost.currency] = Math.max(0, (hold[row.cost.currency] || 0) - row.cost.amount);
       acc.upgrade_levels[row.id] = row.to;
       spent = row.cost.currency;
       steps.push({ t, type: 'buy', id: row.id, name: row.name, from: row.from, to: row.to, cost: row.cost,
-        gain: row.gain, half95: row.half95, relative: row.relative });
+        gain: row.gain, half95: row.half95, relative: row.relative, fx: row.fx });
     } else {
       break;   // bank (or horizon) used up
     }

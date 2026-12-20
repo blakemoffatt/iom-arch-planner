@@ -1,11 +1,14 @@
 // Global ROI: what each affordable upgrade (and each +1 stat) is worth for a build's goal,
 // ranked by gain per unit spent within each currency. Shared seeds, adaptive sampling.
 import { compare, DEFAULTS, BLOCK } from './sim.js';
-import { Z99 } from './stats.js';
+import { Z99, COL } from './stats.js';
 import { engineState, unassigned } from './account.js';
 import {
   STATS, UPGRADE_IDS, upgradeLock, upgradeCap, calculateUpgradeCost, ascTier, statCaps, upgradeName,
 } from './gamedata.js';
+
+/** Every rate a row also reports (relative change on the same runs). */
+export const ALSO = { xp: COL.xp, com: COL.frag(1), rare: COL.frag(2), epic: COL.frag(3) };
 
 /** What a goal measures. Rate goals are per banked second; floor push is chance per run. */
 export function goalMetric(goal, account) {
@@ -112,7 +115,7 @@ export async function rank(pool, account, build, goal, {
   const meta = new Map(opts.map((o) => [o.key, o]));
   const cap = seedCap(pool, opts.length, maxSeeds);
   const results = await compare(pool, base, opts, metric, {
-    minSeeds, maxSeeds: cap, decide: makeDecide(meta, metric),
+    minSeeds, maxSeeds: cap, decide: makeDecide(meta, metric), also: ALSO,
     onProgress: onProgress && ((res) => onProgress('main', res)),
   });
   const rows = results.map((r) => finish(meta.get(r.key), r, metric));
@@ -129,7 +132,7 @@ export async function rank(pool, account, build, goal, {
   if (ahead.length) {
     ahead.forEach((o) => meta.set(o.key, o));
     const res2 = await compare(pool, base, ahead, metric, {
-      minSeeds, maxSeeds: cap, decide: makeDecide(meta, metric),
+      minSeeds, maxSeeds: cap, decide: makeDecide(meta, metric), also: ALSO,
       onProgress: onProgress && ((res) => onProgress('lookahead', res)),
     });
     for (const r of res2) {
@@ -141,6 +144,16 @@ export async function rank(pool, account, build, goal, {
   return { metric, rows, seedCap: cap, unassigned: unassigned(account, build) };
 }
 
+/** Relative change in every rate: { xp|com|rare|epic: { gain, half95, clear } or null when the rate is 0 }. */
+function fxOf(r) {
+  if (!r.also) return null;
+  const out = {};
+  for (const [k, d] of Object.entries(r.also)) {
+    out[k] = d.base > 0 ? { gain: d.diff / d.base, half95: d.half95 / d.base, clear: Math.abs(d.diff) > Z99 * d.se } : null;
+  }
+  return out;
+}
+
 function finish(o, r, metric) {
   const d = describe(r, metric);
   const clear = Math.abs(r.diff) > Z99 * r.se;
@@ -149,6 +162,7 @@ function finish(o, r, metric) {
   return {
     ...rest, result: r, ...d,
     perCost: d.gain / o.cost.amount,
+    fx: fxOf(r),
     clearGain: clear && r.diff > 0,
     clearLoss: clear && r.diff < 0,
     // 'clear' | 'stopped' (negligible) | 'unclear' (ran out of seeds)

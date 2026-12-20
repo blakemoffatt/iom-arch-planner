@@ -157,6 +157,13 @@ await test('Ranking the EXP build for EXP: settles, groups by currency, matches 
       && ranked.rows.every((r) => r.status !== 'more'),
     detail: `#9 ${(fd.gain * 100).toFixed(2)}% ± ${(fd.half95 * 100).toFixed(2)} after ${n} seeds; #11 Exp Gain ${(expGain.gain * 100).toFixed(2)}% (${expGain.status})` };
 });
+await test('Every ranked row also reports EXP, Common, Rare and Epic on the same runs', () => {
+  const bad = ranked.rows.filter((r) => !r.fx || !r.fx.xp || Math.abs(r.fx.xp.gain - r.gain) > 1e-12
+    || !r.fx.com || !r.fx.rare);
+  const fd = ranked.rows.find((r) => r.kind === 'upgrade' && r.id === 9);
+  const f = (k) => `${k} ${(fd.fx[k].gain * 100).toFixed(2)}%${fd.fx[k].clear ? '' : ' (unclear)'}`;
+  return { ok: bad.length === 0, detail: `${ranked.rows.length} rows; #9 ${['xp', 'com', 'rare'].map(f).join(', ')}` };
+});
 await test('Lookahead: +2/+3 checked for upgrades whose +1 is not a clear gain', () => {
   const notClear = ranked.rows.filter((r) => r.kind === 'upgrade' && !r.clearGain);
   const withAhead = notClear.filter((r) => r.lookahead && r.lookahead.length);

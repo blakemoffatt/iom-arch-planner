@@ -131,8 +131,9 @@ export class SimPool {
  * Each result: { key, n, base, cand, diff, se, half95, status: 'clear' | 'stopped' | 'unclear' }.
  */
 export async function compare(pool, base, options, metric, {
-  minSeeds = DEFAULTS.minSeeds, maxSeeds = DEFAULTS.maxSeeds, decide = null, onProgress = null,
+  minSeeds = DEFAULTS.minSeeds, maxSeeds = DEFAULTS.maxSeeds, decide = null, onProgress = null, also = null,
 } = {}) {
+  // also: { name: col } rates to measure on the same runs once an option settles (no extra runs).
   const basePrep = pool.prepare(base);
   const res = options.map((o) => ({ key: o.key, prep: pool.prepare(o.state), n: minSeeds, status: 'more' }));
   const measure = (b, c, n) => (metric.type === 'reach' ? reachDiff(b, c, metric.floor, n) : rateDiff(b, c, metric.col, n));
@@ -151,6 +152,10 @@ export async function compare(pool, base, options, metric, {
       if (verdict === 'stop') r.status = settled(r) ? 'clear' : 'stopped';
       else if (r.n >= maxSeeds) r.status = 'unclear';
       else r.n = Math.min(maxSeeds, r.n + BLOCK);
+      if (also && r.status !== 'more') {
+        r.also = {};
+        for (const [k, col] of Object.entries(also)) r.also[k] = rateDiff(baseRows, candRows[i], col, r.n);
+      }
     });
     if (onProgress) onProgress(res);
   }

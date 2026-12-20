@@ -505,35 +505,38 @@ async function queueRates() {
 // ---- Upgrades (global ROI) -----------------------------------------------------------------
 const CURRENCY_ORDER = ['stat', 'com', 'rare', 'epic', 'leg', 'myth', 'div', 'gems'];
 const FRAG_INDEX = { com: 1, rare: 2, epic: 3, leg: 4, myth: 5, div: 6 };
-const rank = { key: null, result: null, running: null, progress: '', error: null, rates: null };
+const rank = { key: null, results: null, running: null, progress: '', error: null, rates: null, all: new Set() };
 
 const activeBuild = () => {
   const d = D();
   return d.builds.find((b) => b.id === d.activeBuildId) || d.builds[0] || null;
 };
-const rankKey = (a, b) => [getPool().prepare(engineState(a, b.stats)).hash, b.goal, D().settings.maxSeeds,
-  a.current_max_floor].join('|');
+const rankKey = (a, builds) => [builds.map((b) => `${b.id}:${getPool().prepare(engineState(a, b.stats)).hash}:${b.goal}`).join(','),
+  D().settings.maxSeeds, a.current_max_floor].join('|');
 
-async function runRank(key, a, b) {
+/** Ranks every build on its own goal; each row also carries its effect on every rate. */
+async function runRank(key, a, builds) {
   const pool = getPool();
   rank.running = key; rank.error = null; rank.progress = 'Starting…';
   try {
-    const rates = await buildRates(pool, a, b, D().settings.rateSeeds);
-    if (rank.running !== key) return;
-    const result = await rankAll(pool, a, b, b.goal, {
-      maxSeeds: D().settings.maxSeeds,
-      onProgress: (phase, res) => {
-        if (rank.running !== key) return;
-        const done = res.filter((r) => r.status !== 'more').length;
-        rank.progress = phase === 'main'
-          ? `Simulating: ${done} of ${res.length} options settled`
-          : `Checking +2 and +3 levels: ${done} of ${res.length}`;
-        const el = document.getElementById('rank-status');
-        if (el) el.textContent = rank.progress;
-      },
-    });
-    if (rank.running !== key) return;
-    Object.assign(rank, { key, result, rates, running: null, progress: '' });
+    const results = {}, rates = {};
+    for (const [i, b] of builds.entries()) {
+      rates[b.id] = await buildRates(pool, a, b, D().settings.rateSeeds);
+      if (rank.running !== key) return;
+      results[b.id] = await rankAll(pool, a, b, b.goal, {
+        maxSeeds: D().settings.maxSeeds,
+        onProgress: (phase, res) => {
+          if (rank.running !== key) return;
+          const done = res.filter((r) => r.status !== 'more').length;
+          rank.progress = `${builds.length > 1 ? `${b.name} (${i + 1} of ${builds.length}): ` : ''}${phase === 'main'
+            ? `${done} of ${res.length} options settled` : `checking +2 and +3 levels, ${done} of ${res.length}`}`;
+          const el = document.getElementById('rank-status');
+          if (el) el.textContent = rank.progress;
+        },
+      });
+      if (rank.running !== key) return;
+    }
+    Object.assign(rank, { key, results, rates, running: null, progress: '' });
   } catch (e) {
     if (rank.running !== key) return;
     rank.running = null;
@@ -589,96 +592,129 @@ function placed(row, b) {
   });
 }
 
-function rankRow(row, ctx) {
-  const { a, b, metric, rates, isBest, buyNow } = ctx;
-  const isStat = row.kind === 'stat';
-  const wait = isStat ? null : waitFor(row.cost, a, rates);
-  const when = isStat
-    ? (ctx.unassigned > 0 ? 'You have a point to place' : `Next point at level ${a.arch_level + 1}`)
-    : wait === 0 ? 'Affordable now' : Number.isFinite(wait) ? `Affordable in ${secs(wait)} (banked)` : 'Not affordable yet';
-  // Show +2/+3 only when it beats +1 per unit spent and isn't negligible next to the best in its currency.
-  const look = (row.lookahead || []).filter((x) => x.clearGain && x.perCost > Math.max(0, row.perCost)
-    && x.perCost >= ctx.bestPerCost / 4);
-  return h('div', { class: 'rank-row' + (buyNow ? ' buy' : '') },
-    h('div', { class: 'rank-main' },
-      h('div', { class: 'rank-name' },
-        isStat ? `+1 ${STAT_LABELS[row.stat]}` : h('span', {}, h('span', { class: 'muted' }, `#${row.id} `), row.name),
-        h('span', { class: 'muted small' }, ` ${row.from}→${row.to}`),
-        buyNow ? h('span', { class: 'chip chip-ok' }, isStat ? 'Place now' : 'Buy now')
-          : isBest && row.clearGain ? h('span', { class: 'chip chip-accent' }, 'Best') : null,
-        verdict(row)),
-      h('div', { class: 'muted tiny' }, isStat ? '1 stat point' : cost(row.cost), ' · ', when)),
-    h('div', { class: 'rank-gain num' },
-      h('div', { class: row.clearGain ? 'strong good' : row.clearLoss ? 'bad' : '' }, gainText(row, metric)),
-      h('div', { class: 'muted tiny' }, rangeText(row, metric))),
-    isStat
-      ? (ctx.unassigned > 0 ? h('div', { class: 'rank-ctl' }, h('button', { class: 'secondary small-btn', onclick: () => placed(row, b) }, 'Placed')) : null)
-      : h('div', { class: 'rank-ctl' },
-        h('button', { class: 'link small', title: 'Bought in game: raise the level and take the cost out of your fragments', onclick: () => bought(row) }, 'Bought'),
-        h('span', { class: 'muted tiny' }, 'Level'),
-        stepper(row.from, (v) => setAcc(`#${row.id} level ${v}`, (x) => { x.upgrade_levels[row.id] = v; }),
-          { max: upgradeCap(row.id, a), label: row.name, cap: upgradeCap(row.id, a) })),
-    look.length ? h('div', { class: 'rank-ahead tiny' }, look.map((x) => h('div', {},
-      `+${x.levels} levels (${x.from}→${x.to}): ${gainText(x, metric)} ${rangeText(x, metric)} for ${cost(x.cost)}, better per ${CURRENCY_LABELS[x.cost.currency]} than +1 `,
-      h('button', { class: 'link', onclick: () => bought(x) }, `Bought +${x.levels}`)))) : null);
+const FX_LABEL = { xp: 'EXP', com: 'Common', rare: 'Rare', epic: 'Epic' };
+const pct2 = (v) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 2)}%`;
+
+/** One rate's change as a coloured cell: green/red when clear of the noise, grey when not. */
+function fxCell(f) {
+  if (!f) return h('td', { class: 'num muted' }, '–');
+  const tone = !f.clear ? 'muted' : f.gain > 0 ? 'good' : 'bad';
+  return h('td', { class: `num ${tone}`, title: `±${fmt(f.half95 * 100, 2)}% (95% range)` },
+    Math.abs(f.gain) < 0.00005 ? '0%' : pct2(f.gain));
+}
+
+/** "+x% EXP · +y% Common · …" for a timeline step, coloured the same way. */
+function fxLine(fx, goal) {
+  const keys = Object.keys(FX_LABEL).filter((k) => fx[k] && (k !== 'epic' || goal === 'epic'));
+  return keys.flatMap((k, i) => {
+    const f = fx[k];
+    const span = h('span', { class: !f.clear ? '' : f.gain > 0 ? 'good' : 'bad' }, `${pct2(f.gain)} ${FX_LABEL[k]}`);
+    return i ? [' · ', span] : [span];
+  });
+}
+
+/** A round "per N" unit for a list of costs, so value-per-unit numbers are readable. */
+function perUnit(rows) {
+  const amts = rows.map((r) => r.cost.amount).filter((x) => x > 0).sort((x, y) => x - y);
+  if (!amts.length) return 1;
+  return Math.max(1, 10 ** Math.round(Math.log10(amts[Math.floor(amts.length / 2)])));
+}
+
+/** One build's ranking for one currency, as a table with every rate side by side. */
+function rankTable(b, rows, c, ctx) {
+  const { a, res, rates, stale } = ctx;
+  const isStat = c === 'stat';
+  const metric = res.metric;
+  const showEpic = b.goal === 'epic';   // Epic's base rate is tiny early on, so its % swings wildly
+  const fxKeys = ['xp', 'com', 'rare', ...(showEpic ? ['epic'] : [])];
+  const goalKey = { exp: 'xp', com: 'com', rare: 'rare', epic: 'epic' }[b.goal];
+  const unit = isStat ? 1 : perUnit(rows);
+  const cur = isStat ? 'point' : CURRENCY_LABELS[c];
+  const goalWord = metric.type === 'reach' ? `floor ${metric.floor} chance` : metric.label;
+  const best = rows.find((r) => r.clearGain);
+  const buy = stale ? null : isStat ? (res.unassigned > 0 ? best : null)
+    : rows.find((r) => r.clearGain && (a.holdings[c] || 0) >= r.cost.amount);
+  const showAll = rank.all.has(`${b.id}:${c}`);
+  const shown = showAll ? rows : rows.slice(0, 5);
+  const rateOf = rates && rates[b.id];
+
+  const nCols = fxKeys.length + (metric.type === 'reach' ? 1 : 0) + (isStat ? 0 : 1);
+  const head = h('tr', {},
+    fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, FX_LABEL[k])),
+    metric.type === 'reach' ? h('th', { class: 'num goal' }, `Floor ${metric.floor}`) : null,
+    isStat ? null : h('th', { class: 'num goal' }, `${goalWord} per ${unit === 1 ? '' : `${fmt(unit)} `}${cur}`));
+
+  const body = shown.map((r) => {
+    const wait = isStat ? null : waitFor(r.cost, a, rateOf);
+    const when = isStat ? '' : wait === 0 ? 'now' : Number.isFinite(wait) ? `in ${secs(wait)}` : 'not yet';
+    const look = (r.lookahead || []).filter((x) => x.clearGain && x.perCost > Math.max(0, r.perCost)
+      && x.perCost >= (best ? best.perCost : 0) / 4);
+    const nameCell = h('td', { class: 'rt-name', colspan: nCols },
+      h('div', {}, isStat ? `+1 ${STAT_LABELS[r.stat]}` : [h('span', { class: 'muted' }, `#${r.id} `), r.name],
+        h('span', { class: 'muted' }, ` ${r.from}→${r.to}`),
+        r === buy ? h('span', { class: 'chip chip-ok' }, isStat ? 'Place now' : 'Buy now')
+          : r === best ? h('span', { class: 'chip chip-accent' }, 'Best value') : null,
+        verdict(r)),
+      isStat ? (res.unassigned > 0 ? h('button', { class: 'link tiny', onclick: () => placed(r, b) }, 'Placed') : null)
+        : h('div', { class: 'muted tiny' }, `${cost(r.cost)} · ${when} · `,
+          h('button', { class: 'link tiny', title: 'Bought in game: raise the level and take the cost out of your fragments', onclick: () => bought(r) }, 'Bought')),
+      look.map((x) => h('div', { class: 'tiny muted' }, `+${x.levels} levels (→${x.to}) is better value: ${gainText(x, metric)} ${metric.label} for ${cost(x.cost)} `,
+        h('button', { class: 'link tiny', onclick: () => bought(x) }, `Bought +${x.levels}`))));
+    const per = r.perCost * unit;
+    return [h('tr', { class: 'name-row' + (r === buy ? ' buy' : '') }, nameCell), h('tr', { class: 'num-row' + (r === buy ? ' buy' : '') },
+      fxKeys.map((k) => fxCell(r.fx && r.fx[k])),
+      metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : r.clearLoss ? 'bad' : 'muted'}` }, gainText(r, metric)) : null,
+      isStat ? null : h('td', { class: `num strong ${r.clearGain ? 'good' : r.clearLoss ? 'bad' : 'muted'}` },
+        metric.type === 'reach' ? `${fmt(per * 100, 2)} pts` : r.relative ? pct2(per) : `${sig(per * 3600, 2)}/h`))];
+  });
+  return h('div', { class: 'rt' },
+    h('h3', {}, b.name, h('span', { class: 'muted small' },
+      isStat ? ` · best ${goalWord} gain first` : ` · best ${goalWord} per ${cur} first`)),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'rank-table' }, h('thead', {}, head), h('tbody', {}, body))),
+    rows.length > 5 ? h('button', { class: 'link tiny', onclick: () => {
+      const k = `${b.id}:${c}`; rank.all.has(k) ? rank.all.delete(k) : rank.all.add(k); render();
+    } }, showAll ? 'Show top 5' : `Show all ${rows.length}`) : null);
 }
 
 function rankTab() {
-  const d = D(), a = d.account, b = activeBuild();
-  if (!b) return [h('section', { class: 'card' }, h('h2', {}, 'No builds yet'), h('p', { class: 'muted' }, 'Add or import a build first.'))];
-  const key = rankKey(a, b);
-  if (rank.key !== key && rank.running !== key) runRank(key, a, b);
-  const res = rank.result;
+  const d = D(), a = d.account, builds = d.builds;
+  if (!builds.length) return [h('section', { class: 'card' }, h('h2', {}, 'No builds yet'), h('p', { class: 'muted' }, 'Add or import a build first.'))];
+  const key = rankKey(a, builds);
+  if (rank.key !== key && rank.running !== key) runRank(key, a, builds);
+  const results = rank.results;
   const stale = rank.key !== key;
-  const metric = res ? res.metric : null;
 
   const head = h('section', { class: 'card' },
-    h('div', { class: 'grid2' },
-      h('label', { class: 'field' }, h('span', {}, 'Build'),
-        h('select', { onchange: (e) => change('Switched build', (dd) => { dd.activeBuildId = e.target.value; }, { quiet: true }) },
-          d.builds.map((x) => h('option', { value: x.id, selected: x.id === b.id }, x.name)))),
-      h('label', { class: 'field' }, h('span', {}, 'Rank by'),
-        h('select', { onchange: (e) => change(`${b.name}: goal ${GOALS[e.target.value].label}`,
-          (dd) => { dd.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
-        Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === b.goal }, g.label))))),
+    h('p', { class: 'small' }, 'Each build is ranked on its own goal (set on the Builds tab). The other columns show what the same purchase does to your other rates.'),
     h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
     h('p', { class: 'muted tiny', id: 'rank-status' },
       rank.error ? `Simulation failed: ${rank.error}` : stale ? (rank.progress || 'Simulating…')
-        : `Up to date · each option compared on the same runs as your build (up to ${fmt(res.seedCap)})`));
+        : 'Up to date · each option compared on the same runs as your build'));
 
-  if (!res) return [head, h('p', { class: 'muted center' }, 'Simulating…')];
-  const ctxBase = { a, b, metric, rates: stale ? null : rank.rates, unassigned: res.unassigned };
-  const groups = byCurrency(res.rows);
-  // Stat points go first when there's one to place, otherwise last.
-  const order = res.unassigned > 0 ? CURRENCY_ORDER : [...CURRENCY_ORDER.slice(1), 'stat'];
-  const cards = order.filter((c) => groups.has(c)).map((c) => {
-    const rows = groups.get(c);
+  if (!results || !builds.every((b) => results[b.id])) return [head, h('p', { class: 'muted center' }, 'Simulating…')];
+  const groupsBy = Object.fromEntries(builds.map((b) => [b.id, byCurrency(results[b.id].rows)]));
+  const anyPoint = builds.some((b) => results[b.id].unassigned > 0);
+  const order = anyPoint ? CURRENCY_ORDER : [...CURRENCY_ORDER.slice(1), 'stat'];
+  const cards = order.filter((c) => builds.some((b) => groupsBy[b.id].has(c))).map((c) => {
     const isStat = c === 'stat';
-    const best = rows.find((r) => r.clearGain);
-    const buy = isStat
-      ? (res.unassigned > 0 ? best : null)
-      : rows.find((r) => r.clearGain && (a.holdings[c] || 0) >= r.cost.amount);
     const title = isStat ? 'Stat points' : c === 'gems' ? 'Gem upgrades' : `${CURRENCY_LABELS[c]} upgrades`;
-    const have = isStat ? (res.unassigned > 0 ? `${res.unassigned} to place` : 'value of your next point')
+    const have = isStat ? (anyPoint ? 'points to place' : 'value of your next point')
       : `you have ${c === 'gems' ? fmt(a.holdings[c] || 0) : fmt(a.holdings[c] || 0, 2)}`;
     return h('section', { class: 'card' + (stale ? ' stale' : '') },
       h('div', { class: 'card-head' }, h('h2', {}, title), h('span', { class: 'muted small' }, have)),
-      h('p', { class: 'muted tiny' }, isStat ? 'Ranked by gain per point.' : `Ranked by gain per ${CURRENCY_LABELS[c]} spent.`),
-      rows.map((r) => rankRow(r, { ...ctxBase, bestPerCost: best ? best.perCost : 0, isBest: r === best,
-        buyNow: !stale && r === buy })));
+      builds.filter((b) => groupsBy[b.id].has(c)).map((b) => rankTable(b, groupsBy[b.id].get(c), c,
+        { a, res: results[b.id], rates: stale ? null : rank.rates, stale })));
   });
-  const goalWord = metric.type === 'reach' ? `chance per run of reaching floor ${metric.floor}` : `${metric.label} per banked second`;
   return [head,
     stale ? h('p', { class: 'muted small center' }, 'Updating… (showing the last results)') : null,
     ...cards,
     details('rank-help', 'How to read this',
-      h('p', { class: 'small' }, `Each row is one more level (or one stat point), and the number is the change in ${goalWord}`,
-        metric.type === 'reach' ? ', in percentage points.' : ' compared with your build now.',
-        ' The ± is its 95% range. Every option runs on the same simulated runs as your build, so luck cancels out.'),
+      h('p', { class: 'small' }, 'Each row is one more level (or one stat point). The rate columns are the change in that rate per banked second, compared with your build now. Green or red means it’s clear of the noise; grey means it isn’t (tap and hold a number for its 95% range). Every option runs on the same simulated runs as your build, so luck cancels out.'),
+      h('p', { class: 'small' }, 'Rows are sorted by the last column: the build’s goal gained per fragment spent. So a cheap upgrade with a small gain can rank above an expensive one with a bigger gain. It’s better value for the fragments.'),
       h('p', { class: 'small' }, '“Unclear” means it couldn’t be told apart from no change within the run limit. “Negligible” means it’s too small to matter next to the best option in that currency.'),
-      h('p', { class: 'small' }, 'Where +1 isn’t a clear gain, +2 and +3 levels are checked too (some upgrades, like Flat Damage, only pay off at a breakpoint). They’re listed under the row when they’re better per unit spent.'),
-      h('p', { class: 'small' }, 'After buying in game, tap Bought: it raises the level and takes the cost out of your fragments. To change a level without touching your fragments, use the Level box. Undo is in the message at the bottom.'))];
+      h('p', { class: 'small' }, 'Where +1 isn’t a clear gain, +2 and +3 levels are checked too (some upgrades, like Flat Damage, only pay off at a breakpoint).'),
+      h('p', { class: 'small' }, 'After buying in game, tap Bought: it raises the level and takes the cost out of your fragments. To change a level without touching your fragments, use the Account tab. Undo is in the message at the bottom.'))];
 }
 
 // ---- Plan: next target -----------------------------------------------------------------------
@@ -732,13 +768,13 @@ function stepRow(s, a, b) {
   if (s.type === 'point') {
     return h('div', { class: 'step-row' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Place a point in ${STAT_LABELS[s.stat]}`),
-        h('div', { class: 'muted tiny' }, `${b ? b.name : ''} has a point to place (${gainText(s, m)})`)),
+        h('div', { class: 'muted tiny' }, `${b ? b.name : ''} has a point to place · `, s.fx ? fxLine(s.fx, b && b.goal) : gainText(s, m))),
       b && unassigned(a, b) > 0 ? h('button', { class: 'secondary small-btn', onclick: () => placed({ stat: s.stat }, b) }, 'Placed') : h('span'));
   }
   if (s.type === 'level') {
     return h('div', { class: 'step-row' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Level ${s.level}`),
-        h('div', { class: 'muted tiny' }, s.stat ? `New point in ${STAT_LABELS[s.stat]} (${gainText(s, m)})` : 'No stat has room')),
+        h('div', { class: 'muted tiny' }, s.stat ? [`New point in ${STAT_LABELS[s.stat]} · `, s.fx ? fxLine(s.fx, b && b.goal) : gainText(s, m)] : 'No stat has room')),
       a.arch_level < s.level
         ? h('button', { class: 'secondary small-btn', disabled: a.arch_level !== s.level - 1, onclick: () => levelledUp(s, b) }, 'Levelled up')
         : h('span', { class: 'muted tiny' }, '✓ done'));
@@ -747,7 +783,7 @@ function stepRow(s, a, b) {
   const ready = (a.upgrade_levels[s.id] | 0) === s.from;
   return h('div', { class: 'step-row' + (done ? ' done' : '') }, when,
     h('div', { class: 'step-what' }, h('strong', {}, h('span', { class: 'muted' }, `#${s.id} `), `${s.name} ${s.from}→${s.to}`),
-      h('div', { class: 'muted tiny' }, `${cost(s.cost)} · ${gainText(s, m)} ${m.label}`)),
+      h('div', { class: 'muted tiny' }, `${cost(s.cost)} · `, s.fx ? fxLine(s.fx, b && b.goal) : `${gainText(s, m)} ${m.label}`)),
     done ? h('span', { class: 'muted tiny' }, '✓ bought')
       : h('button', { class: 'secondary small-btn', disabled: !ready, onclick: () => bought(s) }, 'Bought'));
 }
@@ -755,61 +791,84 @@ function stepRow(s, a, b) {
 const pctSigned = (v) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 1)}%`;
 const RATE_NAME = { xp: 'EXP', rare: 'Rare' };
 
-/** What an option gets you, in words: level or part of it, and what it buys. */
+/** What an option gets you, in words: the level (or part of it) and how many upgrades of each kind. */
 function gets(o, L) {
-  const lv = o.leveled ? `level ${L}` : `${fmt(o.levelPart * 100)}% of the way to level ${L}`;
-  if (!o.buys.length) return lv;
-  const names = o.buys.map((s) => `#${s.id} ${s.name} ${s.to}`);
-  const list = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ');
-  return `${lv}, plus ${list}`;
+  const lv = o.leveled ? `reaches level ${L}` : `gets ${fmt(o.levelPart * 100)}% of the way`;
+  const n = {};
+  for (const s of o.buys) n[s.cost.currency] = (n[s.cost.currency] || 0) + 1;
+  const parts = Object.entries(n).map(([c, k]) => `${k} ${CURRENCY_LABELS[c]}`);
+  if (!parts.length) return `${lv} and buys nothing`;
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `${lv} and buys ${list} upgrade${o.buys.length > 1 ? 's' : ''}`;
 }
 
-/** The reason, in the sessions' style: both sides in % of a rate, plus the time each takes. */
+/** The reason in a few lines: time to the level, what each build does, and the verdict. */
 function reason(res, decide) {
   const other = decide === 'xp' ? 'rare' : 'xp';
   const byD = res.options.slice().sort((x, y) => y.value[decide] - x.value[decide]);
   const win = byD[0], lose = byD[byD.length - 1];
   const out = [];
   const lvTimes = res.options.filter((o) => res.toLevel[o.build.id] != null)
+    .sort((x, y) => res.toLevel[x.build.id] - res.toLevel[y.build.id])
     .map((o) => `${secs(res.toLevel[o.build.id])} on ${o.build.name}`);
-  if (lvTimes.length) out.push(h('p', { class: 'small' }, `Level ${res.level} takes ${lvTimes.join(', ')} (buying along the way).`));
+  if (lvTimes.length) out.push(h('p', { class: 'small' }, `Level ${res.level} takes ${lvTimes.join(', ')}.`));
+  out.push(h('p', { class: 'small' }, `Over the next ${secs(res.horizon)}, `,
+    res.options.map((o, i) => `${i ? '; ' : ''}${o.build.name} ${gets(o, res.level)}`).join(''), '.'));
   if (res.options.length < 2) return out;
   const gap = win.value[decide] - lose.value[decide];
   const noise = Math.hypot(win.detail[decide].half95, lose.detail[decide].half95);
   const close = gap < Math.max(0.002, noise);
-  out.push(h('p', { class: 'small' },
-    `Over the next ${secs(res.horizon)}, ${win.build.name} gets ${gets(win, res.level)}: `,
-    h('strong', { class: 'good' }, `${pctSigned(win.value[decide])} ${RATE_NAME[decide]}`), '. ',
-    `${lose.build.name} gets ${gets(lose, res.level)}: `,
-    h('strong', { class: close ? '' : 'bad' }, `${pctSigned(lose.value[decide])} ${RATE_NAME[decide]}`), '.'));
   const otherWin = res.options.slice().sort((x, y) => y.value[other] - x.value[other])[0];
-  const verdict = close
-    ? `Close call on ${RATE_NAME[decide]} (${fmt(gap * 100, 1)} points apart, about the size of the noise), so either is fine.`
-    : `${win.build.name} comes out ${fmt(gap * 100, 1)} points ahead on ${RATE_NAME[decide]}.`;
-  const also = otherWin.build.id === win.build.id
-    ? ` It’s better for ${RATE_NAME[other]} too (${pctSigned(win.value[other])} vs ${pctSigned(lose.value[other])}).`
-    : ` For ${RATE_NAME[other]}, ${otherWin.build.name} is better (${pctSigned(otherWin.value[other])} vs ${pctSigned(win.value[other])}).`;
-  out.push(h('p', { class: 'small' }, verdict, also));
+  const vs = (k, x, y) => `${pctSigned(x.value[k])} vs ${pctSigned(y.value[k])}`;
+  out.push(h('p', { class: 'small' },
+    close ? `Close call on ${RATE_NAME[decide]} (${vs(decide, win, lose)}, about the size of the noise), so either is fine.`
+      : h('span', {}, h('strong', {}, win.build.name), ` comes out ${fmt(gap * 100, 1)} points ahead on ${RATE_NAME[decide]} (${vs(decide, win, lose)}).`),
+    otherWin.build.id === win.build.id ? ` It’s better for ${RATE_NAME[other]} too.`
+      : ` For ${RATE_NAME[other]}, ${otherWin.build.name} is better (${vs(other, otherWin, win)}).`));
   return out;
 }
 
-function optionRow(o, res, decide, chosen) {
-  const vals = (k) => res.options.map((x) => x.value[k]);
-  const tone = (k) => {
-    const v = o.value[k], hi = Math.max(...vals(k)), lo = Math.min(...vals(k));
-    return res.options.length < 2 || hi - lo < 1e-9 ? '' : v === hi ? 'good' : v === lo ? 'bad' : '';
+/** Options side by side: one column per build. */
+function compareTable(res, decide, chosen) {
+  const opts = res.options;
+  const colCls = (o) => (res.best[decide] === o.build.id ? 'best' : '') + (o === chosen ? ' chosen' : '');
+  const tone = (k, o) => {
+    const vals = opts.map((x) => x.value[k]), hi = Math.max(...vals), lo = Math.min(...vals);
+    return opts.length < 2 || hi - lo < 1e-9 ? '' : o.value[k] === hi ? 'good' : o.value[k] === lo ? 'bad' : '';
   };
-  const isBest = res.best[decide] === o.build.id, isChosen = o === chosen;
-  const p = o.plan, left = ['com', 'rare', 'epic'].filter((k) => p.end.holdings[k] >= 0.01)
-    .map((k) => `${fmt(p.end.holdings[k], 2)} ${CURRENCY_LABELS[k]}`).join(', ');
-  return h('div', { class: 'path-row' + (isChosen ? ' chosen' : '') + (isBest ? ' best' : '') },
-    h('div', { class: 'path-name' }, h('strong', {}, o.build.name),
-      isBest ? h('span', { class: 'chip chip-ok' }, 'Suggested') : null,
-      isChosen && !isBest ? h('span', { class: 'chip chip-accent' }, 'Chosen') : null),
-    h('div', { class: 'path-score num' },
-      h('span', { class: tone('xp') }, `${pctSigned(o.value.xp)} EXP`), ' · ', h('span', { class: tone('rare') }, `${pctSigned(o.value.rare)} Rare`)),
-    h('div', { class: 'muted tiny path-detail' }, `Gets ${gets(o, res.level)}.`, left ? ` Ends with ${left} unspent.` : ''),
-    isChosen ? null : h('button', { class: 'secondary small-btn', onclick: () => { planState.chosen = o.build.id; render(); } }, 'Plan this one'));
+  const row = (label, cell) => h('tr', {}, h('td', {}, label), opts.map((o) => h('td', { class: `num ${colCls(o)}` }, cell(o))));
+  const sec = (label) => h('tr', { class: 'sec' }, h('td', { colspan: opts.length + 1 }, label));
+
+  // Every upgrade any option buys, with its from→to on each.
+  const ids = [...new Set(opts.flatMap((o) => o.buys.map((s) => s.id)))].sort((x, y) => x - y);
+  const span = (o, id) => {
+    const bs = o.buys.filter((s) => s.id === id);
+    return bs.length ? `${bs[0].from}→${bs[bs.length - 1].to}` : '–';
+  };
+  const points = (o) => {
+    const n = {};
+    for (const s of o.plan.steps) if ((s.type === 'level' || s.type === 'point') && s.stat) n[s.stat] = (n[s.stat] || 0) + 1;
+    return Object.entries(n).map(([k, v]) => `+${v} ${k}`).join(', ') || '–';
+  };
+  const anyPoints = opts.some((o) => points(o) !== '–');
+  const heldKeys = ['com', 'rare', 'epic'].filter((k) => opts.some((o) => o.plan.end.holdings[k] >= 0.01));
+
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'cmp-table' },
+    h('thead', {}, h('tr', {}, h('th', {}, ''), opts.map((o) => h('th', { class: `num ${colCls(o)}` }, o.build.name,
+      res.best[decide] === o.build.id ? h('span', { class: 'chip chip-ok' }, 'Suggested') : null)))),
+    h('tbody', {},
+      sec(`After ${secs(res.horizon)}`),
+      row(`Level ${res.level}`, (o) => (o.leveled ? '✓ reached' : `${fmt(o.levelPart * 100)}%`)),
+      row('EXP rate', (o) => h('span', { class: tone('xp', o) }, pctSigned(o.value.xp))),
+      row('Rare rate', (o) => h('span', { class: tone('rare', o) }, pctSigned(o.value.rare))),
+      ids.length ? sec('Upgrades') : null,
+      ids.map((id) => row(h('span', {}, h('span', { class: 'muted' }, `#${id} `), upgradeName(id)), (o) => span(o, id))),
+      anyPoints ? row('Stat points', points) : null,
+      heldKeys.length ? sec('Left unspent') : null,
+      heldKeys.map((k) => row(CURRENCY_LABELS[k], (o) => fmt(o.plan.end.holdings[k], 2))),
+      h('tr', {}, h('td', {}, ''), opts.map((o) => h('td', { class: `num ${colCls(o)}` },
+        o === chosen ? h('span', { class: 'muted tiny' }, 'Timeline below')
+          : h('button', { class: 'secondary small-btn', onclick: () => { planState.chosen = o.build.id; render(); } }, 'Show plan')))))));
 }
 
 function planTab() {
@@ -852,7 +911,7 @@ function planTab() {
   const headline = winner.leveled ? `Push to level ${res.level} on ${winner.build.name}` : `Farm on ${winner.build.name}`;
   out.push(h('section', { class: cls }, h('p', { class: 'muted tiny' }, 'Next target'), h('h2', {}, headline),
     reason(res, decide),
-    res.options.map((o) => optionRow(o, res, decide, chosen)),
+    compareTable(res, decide, chosen),
     details('target-help', 'How this is worked out',
       h('p', { class: 'small' }, `The stretch is the time to level ${res.level} on whichever build gets there first, or your bank if that ends sooner. Each build runs that stretch, buying the best clear upgrade per currency as it becomes affordable (for that build’s goal).`),
       h('p', { class: 'small' }, `Then it measures where each one leaves you: your EXP rate on ${res.valuers.xp.name} and your Rare rate on ${res.valuers.rare.name}, against now. A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
