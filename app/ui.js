@@ -78,6 +78,12 @@ document.addEventListener('focusin', (e) => {
   if (el instanceof HTMLInputElement && ['number', 'text'].includes(el.type)) setTimeout(() => { try { el.select(); } catch { /* */ } }, 0);
 });
 
+/** An upgrade's name with a line break after each comma, so long names stack instead of stretching. */
+function nameEl(id) {
+  const parts = upgradeName(id).split(', ');
+  return h('span', { class: 'upg-label' }, parts.flatMap((p, i) => (i < parts.length - 1 ? [`${p},`, h('br')] : [p])));
+}
+
 // ---- UI state (not saved) -------------------------------------------------------------------
 const ui = {
   tab: restoredTab(),
@@ -144,7 +150,7 @@ function tabs() {
 function header() {
   const a = D().account;
   const sub = a
-    ? `Level ${a.arch_level} · max floor ${a.current_max_floor} · ${fmt(a.current_exp)} / ${fmt(expToNext(a.arch_level))} Exp`
+    ? `Level ${a.arch_level} · max stage ${a.current_max_floor} · ${fmt(a.current_exp)} / ${fmt(expToNext(a.arch_level))} Exp`
     : 'Set up your account to start';
   return h('header', {},
     h('div', { class: 'title' }, h('h1', {}, 'Arch Planner'), h('p', { class: 'sub' }, sub)),
@@ -229,7 +235,7 @@ async function importOptimizer(save) {
           radio('levels', 'import', 'Use the export’s levels (it’s newer)', true),
           radio('levels', 'keep', 'Keep my current levels', false))
       : h('p', { class: 'muted' }, 'Levels and upgrades match your account.'))
-      : h('p', {}, `Account: level ${imp.account.arch_level}, max floor ${imp.account.current_max_floor}.`),
+      : h('p', {}, `Account: level ${imp.account.arch_level}, max stage ${imp.account.current_max_floor}.`),
     h('h3', {}, 'Stats in this export'),
     h('p', {}, statLine),
     radio('stats', 'new', 'Save as a new build', true),
@@ -340,7 +346,7 @@ function effectsLine(fx, a) {
   const r = fx.reach;
   if (r.base > 0 || r.cand > 0) {
     parts.push(h('span', { class: Math.abs(r.diff) > r.half95 ? (r.diff > 0 ? 'good' : 'bad') : 'muted' },
-      `floor ${(a.current_max_floor | 0) + 1} ${r.diff >= 0 ? '+' : '−'}${fmt(Math.abs(r.diff) * 100, 2)} pts`));
+      `stage ${(a.current_max_floor | 0) + 1} ${r.diff >= 0 ? '+' : '−'}${fmt(Math.abs(r.diff) * 100, 2)} pts`));
   }
   return h('p', { class: 'small effects' }, 'Effect on everything: ', parts.filter(Boolean).flatMap((x, i) => (i ? [' · ', x] : [x])));
 }
@@ -635,7 +641,7 @@ function rankTable(b, rows, c, ctx) {
   const goalKey = { exp: 'xp', com: 'com', rare: 'rare', epic: 'epic' }[b.goal];
   const unit = isStat ? 1 : perUnit(rows);
   const cur = isStat ? 'point' : CURRENCY_LABELS[c];
-  const goalWord = metric.type === 'reach' ? `Floor ${metric.floor}` : metric.label;
+  const goalWord = metric.type === 'reach' ? `Stage ${metric.floor}` : metric.label;
   const best = rows.find((r) => r.clearGain);
   const buy = stale ? null : isStat ? (res.unassigned > 0 ? best : null)
     : rows.find((r) => r.clearGain && (a.holdings[c] || 0) >= r.cost.amount);
@@ -655,13 +661,13 @@ function rankTable(b, rows, c, ctx) {
   const head = h('tr', {}, h('th', {}, isStat ? 'Stat' : 'Upgrade'),
     fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, FX_LABEL[k])),
     metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord) : null,
-    isStat ? null : h('th', { class: 'num goal value' }, `${metric.type === 'reach' ? 'Floor' : goalWord}/${fmt(unit)}`));
+    isStat ? null : h('th', { class: 'num goal value' }, `${metric.type === 'reach' ? 'Stage' : goalWord}/${fmt(unit)}`));
 
   const body = shown.map((r) => h('tr', {
     class: 'tap' + (r === buy ? ' buy' : r === best ? ' best' : ''),
     onclick: () => rankDetail(r, b, ctx, { unit, cur, best }),
   },
-  h('td', { class: 'rt-name' }, isStat ? STAT_LABELS[r.stat] : upgradeName(r.id),
+  h('td', { class: 'rt-name' }, isStat ? STAT_LABELS[r.stat] : nameEl(r.id),
     h('span', { class: 'muted' }, ` ${r.from}→${r.to}`)),
   fxKeys.map((k) => cell(r.fx && r.fx[k])),
   metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : 'muted'}` }, fmt(r.gain * 100, 2)) : null,
@@ -834,7 +840,7 @@ function stepRow(s, a, b) {
   const done = (a.upgrade_levels[s.id] | 0) >= s.to;
   const ready = (a.upgrade_levels[s.id] | 0) === s.from;
   return h('div', { class: 'step-row' + (done ? ' done' : '') }, when,
-    h('div', { class: 'step-what' }, h('strong', {}, `${upgradeLabel(s.id)} ${s.from}→${s.to}`),
+    h('div', { class: 'step-what' }, h('strong', {}, nameEl(s.id), ` ${s.from}→${s.to}`),
       h('div', { class: 'muted tiny' }, `${cost(s.cost)} · `, s.fx ? fxLine(s.fx, b && b.goal) : `${gainText(s, m)} ${m.label}`)),
     done ? h('span', { class: 'muted tiny' }, '✓ bought')
       : h('button', { class: 'secondary small-btn', disabled: !ready, onclick: () => bought(s) }, 'Bought'));
@@ -943,7 +949,7 @@ function compareTable(res, decide, chosen) {
       row('Exp gain', (o) => h('span', { class: tone('xp', o) }, pctSigned(o.value.xp))),
       row('Rare Fragment gain', (o) => h('span', { class: tone('rare', o) }, pctSigned(o.value.rare))),
       ids.length ? sec('Upgrades') : null,
-      ids.map((id) => row(upgradeLabel(id), (o) => span(o, id))),
+      ids.map((id) => row(nameEl(id), (o) => span(o, id))),
       anyPoints ? row('Stat points', points) : null,
       heldKeys.length ? sec('Left unspent') : null,
       heldKeys.map((k) => row(CURRENCY_LABELS[k], (o) => fmt(o.plan.end.holdings[k], 2))),
@@ -972,7 +978,7 @@ function planTab() {
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
     h('label', { class: 'field' }, h('span', {}, 'Decide by'),
       h('select', { onchange: (e) => change('Planner setting', (dd) => { dd.settings.planDecide = e.target.value; }, { quiet: true }) },
-        [['xp', 'Exp (levels)'], ['rare', 'Rare (fragments)']].map(([v, l]) => h('option', { value: v, selected: v === decide }, l)))));
+        [['xp', 'Exp Gain'], ['rare', 'Rare Fragments']].map(([v, l]) => h('option', { value: v, selected: v === decide }, l)))));
 
   const stale = d.builds.filter((b) => b.reoptimize);
   const out = [inputs];
@@ -1199,7 +1205,7 @@ function checkIn() {
   const steps = [
     { k: 'level', label: 'Arch level', int: true, min: 1 },
     { k: 'exp', label: 'Current Exp', help: () => `of ${fmt(expToNext(v.level))} for level ${v.level + 1}` },
-    { k: 'floor', label: 'Max floor reached', int: true, min: 1 },
+    { k: 'floor', label: 'Max stage reached', int: true, min: 1 },
     { k: 'banked', label: 'Banked seconds', int: true },
     ...holdKeys.map((k) => ({ k, label: `${CURRENCY_LABELS[k]} held`, int: k === 'gems' })),
   ];
@@ -1254,7 +1260,7 @@ function accountTab() {
 
   return [
     h('section', { class: 'card checkin' },
-      h('p', { class: 'small' }, 'Back from a session? Check in steps through your level, Exp, floor, banked time and fragments.'),
+      h('p', { class: 'small' }, 'Back from a session? Check in steps through your level, Exp, max stage, banked time and fragments.'),
       h('div', { class: 'row' },
         h('button', { onclick: checkIn }, 'Check in'),
         h('button', { class: 'secondary', onclick: goPlan }, 'Update plan'))),
@@ -1264,8 +1270,8 @@ function accountTab() {
         h('span', { class: 'muted tiny' }, `Stat points: ${statBudget(a)}`)),
       numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
         { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` }),
-      numberField('Max floor reached', a.current_max_floor, (v) => setAcc('Max floor', (x) => { x.current_max_floor = Math.max(1, v); }),
-        { min: 1, help: 'Unlocks upgrades and sets the floor-push target' }),
+      numberField('Max stage reached', a.current_max_floor, (v) => setAcc('Max stage', (x) => { x.current_max_floor = Math.max(1, v); }),
+        { min: 1, help: 'Unlocks upgrades and sets the stage-push target' }),
       numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; }))),
     h('section', { class: 'card' }, h('h2', {}, 'Holdings'),
       h('div', { class: 'grid2' }, holdingKeys.map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
@@ -1304,7 +1310,7 @@ function upgradesCard(a) {
     h('div', { class: 'upgrades' }, open.map((id) => {
       const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
       return h('div', { class: 'upg' },
-        h('div', { class: 'upg-name' }, upgradeName(id),
+        h('div', { class: 'upg-name' }, nameEl(id),
           h('div', { class: 'muted tiny' }, nc ? `next ${cost(nc)}` : 'maxed')),
         stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id), cap }));
     })),
@@ -1333,8 +1339,8 @@ function settingsTab() {
     h('section', { class: 'card' }, h('h2', {}, 'Appearance'),
       h('label', { class: 'field' }, h('span', {}, 'Theme'),
         h('select', { onchange: (e) => change('Theme', (dd) => { dd.settings.theme = e.target.value; }, { quiet: true }) },
-          [['auto', 'Auto (follow the phone)'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
-            h('option', { value: v, selected: (d.settings.theme || 'auto') === v }, l))))),
+          [['dark', 'Dark'], ['light', 'Light'], ['auto', 'Auto (follow the phone)']].map(([v, l]) =>
+            h('option', { value: v, selected: (d.settings.theme || 'dark') === v }, l))))),
     h('section', { class: 'card' }, h('h2', {}, 'Simulation'),
       h('label', { class: 'field' }, h('span', {}, 'Runs for build rates'), seedsSel('rateSeeds', [10000, 20000, 50000])),
       h('label', { class: 'field' }, h('span', {}, 'Most runs per comparison (rankings, planner, optimizer)'), seedsSel('maxSeeds', [10000, 20000, 40000])),

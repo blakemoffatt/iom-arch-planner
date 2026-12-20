@@ -16,7 +16,7 @@ export function goalMetric(goal, account) {
     case 'com': return { type: 'rate', col: 3, label: 'Common' };
     case 'rare': return { type: 'rate', col: 4, label: 'Rare' };
     case 'epic': return { type: 'rate', col: 5, label: 'Epic' };
-    case 'floor': return { type: 'reach', floor: (account.current_max_floor | 0) + 1, label: 'floor push' };
+    case 'floor': return { type: 'reach', floor: (account.current_max_floor | 0) + 1, label: 'stage push' };
     default: return { type: 'rate', col: 1, label: 'Exp' };
   }
 }

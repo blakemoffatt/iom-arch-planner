@@ -27,7 +27,7 @@ export const GOALS = {
   com: { label: 'Common Fragment farming', short: 'Common' },
   rare: { label: 'Rare Fragment farming', short: 'Rare' },
   epic: { label: 'Epic Fragment farming', short: 'Epic' },
-  floor: { label: 'Floor push', short: 'Floor' },
+  floor: { label: 'Stage push', short: 'Stage' },
 };
 
 export const ascTier = (a) => (a.asc2_unlocked ? 2 : a.asc1_unlocked ? 1 : 0);
@@ -47,35 +47,35 @@ export function statCaps(a) {
   };
 }
 
-// Upstream's names are shorthand; these spell them out. (Swap in the exact in-game names here.)
+// In-game names (from the wiki, 2026-12-20). The two Flat Damage upgrades are told apart by what
+// each level adds; the Gem one of the two "Max Stamina, Stamina Mod Chance" says so. Upgrades the
+// wiki list didn't cover (Ascension-locked) spell out upstream's shorthand.
 const UPGRADE_FULL_NAMES = {
-  3: 'Gem Stamina', 4: 'Gem Exp', 5: 'Gem Loot', 8: 'Unlock New Ability', 9: 'Flat Damage',
-  10: 'Armor Penetration', 11: 'Exp Gain', 12: 'Stat Points', 13: 'Crit Chance/Damage',
-  14: 'Max Stamina/Stamina Mod Chance', 15: 'Flat Damage', 16: 'Loot Mod Gain',
-  17: 'Unlock Fairy/Armor Penetration', 18: 'Enrage & Crit Damage/Enrage Cooldown',
-  19: 'Gleaming Floor Chance', 20: 'Flat Damage/Super Crit', 21: 'Exp Gain/Fragment Gain',
-  22: 'Flurry Stamina Gain/Flurry Cooldown', 23: 'Max Stamina/Stamina Mod Gain', 24: 'All Mod Chances',
-  25: 'Flat Damage/Damage Up', 26: 'Max Stamina/Mod Chance', 27: 'Ability Fairy/Loot Mod',
-  28: 'Exp Gain/Max Stamina', 29: 'Armor Penetration/Ability Cooldowns', 30: 'Crit Damage/Super Crit Damage',
-  31: 'Quake Attacks/Cooldown', 32: 'Flat Damage/Enrage Cooldown', 33: 'Mod Chance/Armor Penetration',
-  34: 'Buff Divinity', 35: 'Exp Gain/Mod Chance', 36: 'Damage Up/Armor Penetration',
-  37: 'Super Crit/Ultra Crit Chance', 38: 'Exp Mod Gain/Chance', 39: 'Ability Insta Chance/Max Stamina',
-  40: 'Ultra Crit Damage/Stamina Mod Chance', 41: 'Poly Card Bonus', 42: 'Fragment Gain Multiplier',
-  43: 'Stamina Mod Gain', 44: 'All Mod Chances', 45: 'Exp Gain/Stat Cap Increase',
-  46: 'Gleaming Floor Multiplier', 47: 'Damage Up/Crit Damage Up', 48: 'Gold Crosshair/Auto-Tap',
-  49: 'Flat Damage/Ultra Crit', 50: 'Insta Chance/Stamina Mod', 51: 'Damage Up/Exp Gain',
-  52: 'Damage Up/Mod Multiplier Up', 53: 'Super Crit Damage/Exp Mod', 54: 'Max Stamina/Auto-Tap Chance',
-  55: 'All Mod Multipliers',
+  3: 'Max Stamina, Stamina Mod Chance (Gem)', 4: 'Archaeology Exp Gain, Exp Mod Chance',
+  5: 'Fragment Gain, Loot Mod Chance', 8: 'Unlock New Ability', 9: 'Flat Damage +1',
+  10: 'Armor Penetration', 11: 'Archaeology Exp Gain', 13: 'Crit Chance, Crit Damage',
+  14: 'Max Stamina, Stamina Mod Chance', 15: 'Flat Damage +2', 16: 'Loot Mod Gain Multi',
+  18: 'Enrage Damage/Crit Damage, Enrage Cooldown', 20: 'Flat Damage, Super Crit Chance',
+  21: 'Archaeology Exp Gain, Fragment Gain', 22: 'Flurry Stamina Gain, Flurry Cooldown',
+  23: 'Max Stamina, Stamina Mod Gain', 25: 'Strength Skill Buff: Flat Damage, Damage',
+  26: 'Agility Skill Buff: Max Stamina, Mod Ch.', 28: 'Archaeology Exp Gain, Maximum Stamina',
+  29: 'Armor Penetration, Ability Cooldown', 30: 'Crit Damage, Super Crit Damage',
+  31: 'Quake Attacks, Quake Cooldown', 33: 'Perception Skill Buff: Mod Ch., Armor Pen',
+  35: 'Intellect Skill Buff: Exp Gain, Mod Ch.', 36: 'Damage, Armor Penetration',
+  37: 'Super / Ultra Crit Chance', 38: 'Exp Mod Gain/Chance', 39: 'Ability Instacharge/Max Stamina',
+  41: 'Polychrome Archaeology Card Bonus', 42: 'Fragment Gain', 43: 'Stamina Mod Gain',
+  44: 'All Mod Chances', 45: 'Exp Gain / All Stat Point Caps',
+  // Not in the wiki list (Ascension-locked):
+  12: 'Stat Points', 17: 'Unlock Fairy, Armor Penetration', 19: 'Gleaming Stage Chance',
+  24: 'All Mod Chances (Asc 1)', 27: 'Ability Fairy, Loot Mod', 32: 'Flat Damage, Enrage Cooldown',
+  34: 'Buff Divinity', 40: 'Ultra Crit Damage, Stamina Mod Chance', 46: 'Gleaming Stage Multiplier',
+  47: 'Damage Up, Crit Damage Up', 48: 'Gold Crosshair, Auto-Tap', 49: 'Flat Damage, Ultra Crit',
+  50: 'Instacharge Chance, Stamina Mod', 51: 'Damage Up, Exp Gain', 52: 'Damage Up, Mod Multiplier Up',
+  53: 'Super Crit Damage, Exp Mod', 54: 'Max Stamina, Auto-Tap Chance', 55: 'All Mod Multipliers',
 };
 export const upgradeName = (id) => UPGRADE_FULL_NAMES[id] || UPGRADE_NAMES[id] || `Upgrade ${id}`;
-
-/** The name, plus its currency where another upgrade has the same name (Flat Damage, All Mod Chances). */
-export function upgradeLabel(id) {
-  const name = upgradeName(id);
-  const twin = Object.keys(UPGRADE_FULL_NAMES).some((k) => +k !== +id && UPGRADE_FULL_NAMES[k] === name);
-  const c = UPGRADE_COST_DATA[id]?.currency;
-  return twin && c ? `${name} (${CURRENCY_LABELS[c]})` : name;
-}
+/** Same as upgradeName: the names above are already unique. */
+export const upgradeLabel = upgradeName;
 
 /**
  * What each stat point gives, as the game lists it: [{ name, per, total, pct }].
@@ -110,7 +110,7 @@ export function upgradeLock(id, a) {
   if (!a.asc1_unlocked && ASC1_LOCKED_UPGS.includes(id)) return 'Ascension 1';
   if (!a.asc2_unlocked && ASC2_LOCKED_UPGS.includes(id)) return 'Ascension 2';
   const floor = UPGRADE_LEVEL_REQS[id] ?? 0;
-  if ((a.current_max_floor | 0) < floor) return `max floor ${floor}`;
+  if ((a.current_max_floor | 0) < floor) return `max stage ${floor}`;
   if (!calculateUpgradeCost(id, 1, ascTier(a))) return 'not buyable yet';
   return null;
 }

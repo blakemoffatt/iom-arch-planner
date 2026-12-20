@@ -118,7 +118,7 @@ export function fromOptimizerExport(save) {
 export function accountDiffs(cur, inc, upgradeName) {
   const out = [];
   const keys = ['arch_level', 'current_max_floor', 'asc1_unlocked', 'asc2_unlocked'];
-  const labels = { arch_level: 'Arch level', current_max_floor: 'Max floor',
+  const labels = { arch_level: 'Arch level', current_max_floor: 'Max stage',
     asc1_unlocked: 'Ascension 1', asc2_unlocked: 'Ascension 2' };
   for (const k of keys) if (cur[k] !== inc[k]) out.push(`${labels[k]}: ${cur[k]} → ${inc[k]}`);
   const ids = new Set([...Object.keys(cur.upgrade_levels), ...Object.keys(inc.upgrade_levels)]);

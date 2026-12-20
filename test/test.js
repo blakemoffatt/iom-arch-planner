@@ -74,7 +74,7 @@ await test('Costs: #15 level 6 is 7.46 Rare; #18 needs floor 7; #12 not buyable 
   const c15 = nextCost(15, a);
   const lock12 = upgradeLock(12, a);
   const lock18 = upgradeLock(18, { ...a, current_max_floor: 6 });
-  return { ok: c15.amount === 7.46 && c15.currency === 'rare' && lock12 === 'Ascension 1' && lock18 === 'max floor 7',
+  return { ok: c15.amount === 7.46 && c15.currency === 'rare' && lock12 === 'Ascension 1' && lock18 === 'max stage 7',
     detail: `#15 ${c15.amount} ${c15.currency}; #12 ${lock12}; #18 at floor 6: ${lock18}` };
 });
 

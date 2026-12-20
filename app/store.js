@@ -8,7 +8,7 @@ export function freshData() {
   return {
     app: 'arch-planner', version: DATA_VERSION,
     account: null, builds: [], activeBuildId: null,
-    settings: { rateSeeds: 20000, maxSeeds: 20000, planPurchases: true, compareGoal: 'exp', compareAmount: 10, optSeconds: 120, planDecide: 'xp', theme: 'auto' },
+    settings: { rateSeeds: 20000, maxSeeds: 20000, planPurchases: true, compareGoal: 'exp', compareAmount: 10, optSeconds: 120, planDecide: 'xp', theme: 'dark', darkDefault: true },
     log: [], logOpen: null,
   };
 }
@@ -28,7 +28,13 @@ function load() {
 export function upgrade(d) {
   if (!d || d.app !== 'arch-planner') throw new Error('Not Arch Planner data.');
   const base = freshData();
-  return { ...base, ...d, settings: { ...base.settings, ...(d.settings || {}) } };
+  const out = { ...base, ...d, settings: { ...base.settings, ...(d.settings || {}) } };
+  // Dark became the default (2026-12-20): move saves still on the old default over, once.
+  if (!(d.settings && d.settings.darkDefault)) {
+    if (!d.settings || !d.settings.theme || d.settings.theme === 'auto') out.settings.theme = 'dark';
+    out.settings.darkDefault = true;
+  }
+  return out;
 }
 
 const listeners = new Set();
