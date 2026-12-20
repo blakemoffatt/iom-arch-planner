@@ -248,7 +248,8 @@ await test('Next target: same stretch for each build, valued as % EXP and % Rare
   const [e, r] = res.options;
   const fast = Math.min(...Object.values(res.toLevel).filter((x) => x != null));
   return { ok: Math.abs(res.horizon - fast) < 1 && e.leveled && !r.leveled && r.levelPart > 0
-      && res.best.rare === 'r' && r.value.rare > e.value.rare && e.value.xp > 0 && r.value.xp > 0,
+      && res.best.rare === 'r' && r.value.rare > e.value.rare && e.value.xp > 0 && r.value.xp > 0
+      && res.best.epic != null && Number.isFinite(e.value.epic) && Number.isFinite(r.value.epic),
     detail: `${(ms / 1000).toFixed(1)} s; stretch ${Math.round(res.horizon)} s; EXP build ${(e.value.xp * 100).toFixed(1)}% EXP / ${(e.value.rare * 100).toFixed(1)}% Rare; `
       + `Rare build ${(r.levelPart * 100).toFixed(0)}% of a level, ${(r.value.xp * 100).toFixed(1)}% EXP / ${(r.value.rare * 100).toFixed(1)}% Rare` };
 });

@@ -859,7 +859,8 @@ function stepRow(s, a, b) {
 }
 
 const pctSigned = (v) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 1)}%`;
-const RATE_NAME = { xp: 'Exp gain', rare: 'Rare Fragment gain' };
+const RATE_NAME = { xp: 'Exp gain', rare: 'Rare Fragment gain', epic: 'Epic Fragment gain' };
+const PLAN_KEYS = ['xp', 'rare', 'epic'];
 
 /** What an option gets you, in words: the level (or part of it) and how many upgrades of each kind. */
 function gets(o, L) {
@@ -891,15 +892,15 @@ function targetOf(o, res, decide) {
   }
   const top = [...by.values()].sort((x, y) => y.gain - x.gain)[0];
   if (!top) return null;
-  return { kind: 'upgrade', title: `${upgradeLabel(top.id)} +${top.n}`, sub: `${top.from}→${top.to}`, at: top.at,
+  return { kind: 'upgrade', title: `${upgradeLabel(top.id)} ${top.from}→${top.to}`, at: top.at,
     others: o.buys.length - top.n };
 }
 
 /** The reason in a few lines: time to the level, what each build does, and the verdict. */
 function reason(res, decide) {
-  const other = decide === 'xp' ? 'rare' : 'xp';
+  const others = PLAN_KEYS.filter((k) => k !== decide);
   const byD = res.options.slice().sort((x, y) => y.value[decide] - x.value[decide]);
-  const win = byD[0], lose = byD[byD.length - 1];
+  const win = byD[0], next = byD[1];
   const out = [];
   const lv = res.options.slice().sort((x, y) => (res.toLevel[x.build.id] ?? Infinity) - (res.toLevel[y.build.id] ?? Infinity));
   out.push(h('div', { class: 'why small' }, h('p', {}, `Time to level ${res.level}:`),
@@ -907,22 +908,26 @@ function reason(res, decide) {
   out.push(h('div', { class: 'why small' }, h('p', {}, `Over the next ${secs(res.horizon)}:`),
     h('ul', {}, res.options.map((o) => h('li', {}, `${o.build.name} ${gets(o, res.level)}`)))));
   if (res.options.length < 2) return out;
-  const gap = win.value[decide] - lose.value[decide];
-  const noise = Math.hypot(win.detail[decide].half95, lose.detail[decide].half95);
+  // Compared with the runner-up on the deciding rate.
+  const gap = win.value[decide] - next.value[decide];
+  const noise = Math.hypot(win.detail[decide].half95, next.detail[decide].half95);
   const close = gap < Math.max(0.002, noise);
-  const otherWin = res.options.slice().sort((x, y) => y.value[other] - x.value[other])[0];
   const vs = (k, x, y) => `${pctSigned(x.value[k])} vs ${pctSigned(y.value[k])}`;
   const faster = lv[0];
   // Why a build that doesn't level can still end with more Exp gain.
-  const viaUpgrades = (o) => (other === 'xp' || decide === 'xp') && !o.leveled && faster.leveled && faster !== o
+  const viaUpgrades = (o) => !o.leveled && faster.leveled && faster !== o
     ? ` That’s from the upgrades it buys, even though ${faster.build.name} reaches level ${res.level} sooner.` : '';
+  const also = others.map((k) => {
+    const top = res.options.slice().sort((x, y) => y.value[k] - x.value[k])[0];
+    const runner = res.options.filter((o) => o !== top).sort((x, y) => y.value[k] - x.value[k])[0];
+    return top === win ? ` ${win.build.name} also ends with the most ${RATE_NAME[k]} (${vs(k, win, runner)}).${k === 'xp' ? viaUpgrades(win) : ''}`
+      : ` ${top.build.name} ends with the most ${RATE_NAME[k]} (${vs(k, top, win)}).`;
+  });
   out.push(h('p', { class: 'small' },
-    close ? `Close call on ${RATE_NAME[decide]} (${vs(decide, win, lose)}, about the size of the noise), so either is fine.`
-      : [h('strong', {}, win.build.name), ` ends the stretch with more ${RATE_NAME[decide]}: ${vs(decide, win, lose)}.`,
+    close ? `Close call on ${RATE_NAME[decide]} (${vs(decide, win, next)}, about the size of the noise), so either is fine.`
+      : [h('strong', {}, win.build.name), ` ends the stretch with the most ${RATE_NAME[decide]}: ${vs(decide, win, next)}.`,
         decide === 'xp' ? viaUpgrades(win) : ''],
-    otherWin.build.id === win.build.id
-      ? ` It also ends with more ${RATE_NAME[other]} (${vs(other, win, lose)}).${other === 'xp' ? viaUpgrades(win) : ''}`
-      : ` ${otherWin.build.name} ends with more ${RATE_NAME[other]} (${vs(other, otherWin, win)}).`));
+    also));
   out.push(h('p', { class: 'muted tiny' }, 'Gains are the change in each rate by the end of the stretch, compared with now.'));
   return out;
 }
@@ -960,6 +965,7 @@ function compareTable(res, decide, chosen) {
       row(`Level ${res.level}`, (o) => (o.leveled ? '✓ reached' : `${fmt(o.levelPart * 100)}%`)),
       row('Exp gain', (o) => h('span', { class: tone('xp', o) }, pctSigned(o.value.xp))),
       row('Rare Fragment gain', (o) => h('span', { class: tone('rare', o) }, pctSigned(o.value.rare))),
+      row('Epic Fragment gain', (o) => (o.detail.epic && o.detail.epic.none ? h('span', { class: 'muted' }, '–') : h('span', { class: tone('epic', o) }, pctSigned(o.value.epic)))),
       ids.length ? sec('Upgrades') : null,
       ids.map((id) => row(nameEl(id), (o) => span(o, id))),
       anyPoints ? row('Stat points', points) : null,
@@ -978,7 +984,7 @@ function planTab() {
   const fresh = res && planState.key === key;
   const canRun = a.banked_seconds > 0;
   const busy = planState.running === key;
-  const decide = d.settings.planDecide === 'rare' ? 'rare' : 'xp';
+  const decide = PLAN_KEYS.includes(d.settings.planDecide) ? d.settings.planDecide : 'xp';
 
   const inputs = h('section', { class: 'card' },
     h('h2', {}, 'This bank'),
@@ -990,7 +996,7 @@ function planTab() {
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
     h('label', { class: 'field' }, h('span', {}, 'Decide by'),
       h('select', { onchange: (e) => change('Planner setting', (dd) => { dd.settings.planDecide = e.target.value; }, { quiet: true }) },
-        [['xp', 'Exp Gain'], ['rare', 'Rare Fragments']].map(([v, l]) => h('option', { value: v, selected: v === decide }, l)))));
+        [['xp', 'Exp Gain'], ['rare', 'Rare Fragments'], ['epic', 'Epic Fragments']].map(([v, l]) => h('option', { value: v, selected: v === decide }, l)))));
 
   const stale = d.builds.filter((b) => b.reoptimize);
   const out = [inputs];
@@ -1010,13 +1016,13 @@ function planTab() {
   const tg = targetOf(winner, res, decide);
   const headline = tg ? `Next target: ${tg.title}` : `Next target: farm on ${winner.build.name}`;
   const how = !tg ? null : tg.kind === 'level' ? `Run ${winner.build.name}: about ${secs(tg.at)}.`
-    : `Farm on ${winner.build.name} and buy it (${tg.sub}) by about ${secs(tg.at)}${tg.others > 0 ? `, plus ${tg.others} other upgrade${tg.others > 1 ? 's' : ''} along the way` : ''}.`;
+    : `Farm on ${winner.build.name} and buy it by about ${secs(tg.at)}${tg.others > 0 ? `, plus ${tg.others} other upgrade${tg.others > 1 ? 's' : ''} along the way` : ''}.`;
   out.push(h('section', { class: cls }, h('h2', {}, headline), how ? h('p', { class: 'target-how' }, how) : null,
     reason(res, decide),
     compareTable(res, decide, chosen),
     details('target-help', 'How this is worked out',
       h('p', { class: 'small' }, `The stretch is the time to level ${res.level} on whichever build gets there first, or your bank if that ends sooner. Each build runs that stretch, buying the best clear upgrade per currency as it becomes affordable (for that build’s goal).`),
-      h('p', { class: 'small' }, `Then it measures where each one leaves you: your Exp rate on ${res.valuers.xp.name} and your Rare rate on ${res.valuers.rare.name}, against now. A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
+      h('p', { class: 'small' }, `Then it measures where each one leaves you: your Exp rate on ${res.valuers.xp.name}, your Rare rate on ${res.valuers.rare.name} and your Epic rate on ${res.valuers.epic.name}, against now. (Each rate is measured on your build with that priority.) A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
       h('p', { class: 'small' }, 'Re-run it at every check-in: stat points get less valuable as you level, and caps and breakpoints change the answer.'))));
 
   // Timeline for the chosen option.

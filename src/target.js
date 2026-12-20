@@ -38,8 +38,8 @@ async function pointGain(pool, account, build, stats, opt) {
 /**
  * nextTarget(pool, account, builds, { bank, ... }) → {
  *   horizon, level (the next level), toLevel: { buildId: seconds or null },
- *   valuers: { xp: build, rare: build },
- *   options: [{ build, plan, leveled, levelPart, buys, value: { xp, rare }, detail }], best: { xp, rare } (build ids)
+ *   valuers: { xp: build, rare: build, epic: build },
+ *   options: [{ build, plan, leveled, levelPart, buys, value: { xp, rare, epic }, detail }], best: { xp, rare, epic } (build ids)
  * }
  * value.xp: % change in EXP rate on the EXP build (relative, 0.02 = +2%), counting a part-level.
  */
@@ -77,34 +77,42 @@ export async function nextTarget(pool, account, builds, {
       buys: p.steps.filter((s) => s.type === 'buy') });
   }
 
-  // 3. Value each end state on the EXP build (EXP rate) and the Rare build (Rare rate).
+  // 3. Value each end state: Exp rate on the Exp build, Rare on the Rare build, Epic on the Epic
+  // build (each falls back to another build if there's none with that priority). One measurement
+  // per valuing build gives every rate, so a build that values two of them is only run once.
   const valuers = {
     xp: builds.find((b) => b.goal === 'exp') || builds[0],
     rare: builds.find((b) => b.goal === 'rare') || builds.find((b) => b.goal !== 'exp') || builds[0],
   };
+  valuers.epic = builds.find((b) => b.goal === 'epic') || valuers.rare;
+  const GOAL_OF = { xp: 'exp', rare: 'rare', epic: 'epic' };
+  const keysOf = new Map();   // valuing build → the rates it values
+  for (const [k, v] of Object.entries(valuers)) keysOf.set(v, [...(keysOf.get(v) || []), k]);
   const floor = (account.current_max_floor | 0) + 1;
-  const base = {};
-  for (const [k, v] of Object.entries(valuers)) {
-    say(`Measuring your ${k === 'xp' ? 'Exp' : 'Rare'} rate now…`);
-    base[k] = { stats: await placed(pool, account, v, opt) };
-    step++;
+  const base = new Map();
+  for (const v of keysOf.keys()) {
+    say(`Measuring your rates on ${v.name} now…`);
+    base.set(v, await placed(pool, account, v, opt));
   }
+  step += 2;
   for (const o of options) {
     o.value = {};
     o.detail = {};
-    for (const [k, v] of Object.entries(valuers)) {
+    for (const [v, ks] of keysOf) {
       say(`Valuing ${o.build.name}'s stretch on ${v.name}…`);
       // The valuing build at the end state: its own stats if it's the build that ran, else its
       // split with any new points placed for its goal.
       const stats = o.build.id === v.id ? o.plan.end.stats : await placed(pool, o.end, v, opt);
-      const fx = await effects(pool, engineState(account, base[k].stats), engineState(o.end, stats), maxSeeds, floor);
-      const rel = fx[k].rel ?? 0;
-      const part = o.levelPart > 0 ? o.levelPart * await pointGain(pool, o.end, v, stats, opt) : 0;
-      o.value[k] = rel + part;
-      o.detail[k] = { measured: rel, half95: fx[k].relHalf95 ?? 0, part };
+      const fx = await effects(pool, engineState(account, base.get(v)), engineState(o.end, stats), maxSeeds, floor);
+      for (const k of ks) {
+        const rel = fx[k].rel ?? 0;
+        const part = o.levelPart > 0 ? o.levelPart * await pointGain(pool, o.end, { ...v, goal: GOAL_OF[k] }, stats, opt) : 0;
+        o.value[k] = rel + part;
+        o.detail[k] = { measured: rel, half95: fx[k].relHalf95 ?? 0, part, none: fx[k].rel == null };
+      }
     }
     step += 2;
   }
   const pick = (k) => options.slice().sort((x, y) => y.value[k] - x.value[k])[0].build.id;
-  return { horizon, level: L, toLevel, valuers, options, best: { xp: pick('xp'), rare: pick('rare') } };
+  return { horizon, level: L, toLevel, valuers, options, best: { xp: pick('xp'), rare: pick('rare'), epic: pick('epic') } };
 }
