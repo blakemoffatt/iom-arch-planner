@@ -9,6 +9,7 @@ import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget } from '../src/target.js';
+import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey } from '../src/follow.js';
 import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
@@ -276,6 +277,33 @@ await test('Optimizer from the imported EXP build (goal EXP): improves on it or 
   const verdict = o.gain ? `${JSON.stringify(o.best)} ${(o.gain.gain * 100).toFixed(2)}% ± ${(o.gain.half95 * 100).toFixed(2)} (${o.clear ? 'clear' : 'not clear'})` : 'confirmed: no clearly better split nearby';
   return { ok: valid && !o.timedOut && (!o.gain || (o.gain.gain > 0 && o.effects && Math.abs(o.effects.xp.rel - o.gain.gain) < 0.01)),
     detail: `${verdict}; effects ${o.effects ? `Rare ${(o.effects.rare.rel * 100).toFixed(2)}%, Common ${(o.effects.com.rel * 100).toFixed(2)}%` : '–'}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
+});
+
+// ---- Active mode (following a plan) ----
+await test('Active mode: expected numbers per step, overshoot reads as on plan, real-time gains are caught', () => {
+  const acc = { banked_seconds: 10000, arch_level: 30, current_exp: 100, holdings: { com: 5, rare: 0, epic: 0 }, upgrade_levels: { 9: 21 } };
+  const b = { id: 'r', name: 'Rare', stats: { Str: 1 } };
+  // 0.1 Exp, 0.018 Common, 0.001 Rare per sec; Flat Damage +1 for 23 Common at 1,000 sec.
+  const p = { steps: [{ t: 1000, type: 'buy', id: 9, from: 21, to: 22, cost: { currency: 'com', amount: 23 },
+    after: { level: 30, exp: 200, holdings: { com: 0, rare: 1, epic: 0 } } }],
+  end: { t: 2000, level: 30, exp: 300, holdings: { com: 18, rare: 2, epic: 0 } } };
+  const f = newFollow(acc, b, p, { horizon: 2000, level: 31 });
+  const e1 = shown(f, expectedAt(f, 1));
+  const atStepOk = Math.abs(e1.bank - 9000) < 1e-9 && Math.abs(e1.exp - 200) < 1e-9 && Math.abs(e1.holdings.com) < 1e-9 && Math.abs(e1.holdings.rare - 1) < 1e-9;
+  // Overshot by 100 sec: a bit more of everything, nothing ahead or behind.
+  const A = actualPoint(f, { bank: 8900, level: 30, exp: 210, holdings: { com: 1.8, rare: 1.1, epic: 0 } }, expectedAt(f, 1).spent);
+  const dx = diffs(f, expectedAt(f, 1, A.t), A);
+  const overshootOk = ['bank', 'xp', 'com', 'rare'].every((k) => Math.abs(dx[k].diff) < 1e-6);
+  const start = expectedAt(f, 0);
+  const normal = realTimeGains(f, start, start, expectedAt(f, 1), A);
+  // Same 1,000 sec used, but 400 Exp: the game ran in real time too.
+  const B = actualPoint(f, { bank: 9000, level: 30, exp: 500, holdings: { com: 0, rare: 1, epic: 0 } }, expectedAt(f, 1).spent);
+  const rt = realTimeGains(f, start, start, expectedAt(f, 1), B);
+  const acc2 = { ...acc, holdings: { ...acc.holdings, com: 4 } };
+  return { ok: atStepOk && overshootOk && !normal && rt && rt.key === 'xp'
+      && sameStep(p.steps[0], { type: 'buy', id: 9, to: 22 }) && !sameStep(p.steps[0], { type: 'buy', id: 9, to: 23 })
+      && snapKey(acc, b) !== snapKey(acc2, b),
+    detail: `after step: ${JSON.stringify(e1)}; overshoot diffs ${JSON.stringify(Object.fromEntries(Object.entries(dx).map(([k, x]) => [k, +x.diff.toFixed(6)])))}; real-time: ${rt ? `${rt.key} ${rt.actual} vs ${rt.expected}` : 'none'}` };
 });
 
 // ---- results log (step 6) ----

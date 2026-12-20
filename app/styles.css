@@ -318,3 +318,14 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .key.both { background: var(--gold-soft); color: var(--gold); }
 .rank-table td.cost { color: var(--fg); }
 .rank-table td.cost.muted { color: var(--muted); }
+
+/* Active mode (following a plan) */
+.follow-bar { padding: 10px 12px; }
+.follow-bar p { margin: 0 0 8px; }
+.following { justify-content: space-between; align-items: center; }
+.res-table { width: 100%; border-collapse: collapse; font-size: .85rem; margin: 4px 0 8px; }
+.res-table th { font-size: .72rem; color: var(--muted); font-weight: 700; padding: 4px 3px; border-bottom: 2px solid var(--line); text-align: right; }
+.res-table td { padding: 5px 3px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.res-table tr.diff td { font-size: .78rem; border-top: 1px solid var(--line); }
+.follow-dlg .grid2 { margin-top: 6px; }
+@media (max-width: 420px) { .step-row .small-btn { white-space: normal; max-width: 6.2em; line-height: 1.2; } }

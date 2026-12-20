@@ -28,9 +28,10 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 
 /**
  * Plans a bank. Returns { steps, end, earned, start, nextLevelAt, goal }.
- * steps: { t, type: 'buy', id, name, from, to, cost, gain, half95, relative }
+ * steps: { t, type: 'buy', id, name, from, to, cost, gain, half95, relative, after }
  *      | { t, type: 'level', level, stat, gain }
  *      | { t: 0, type: 'point', stat, gain }   (a point the build hadn't placed yet, placed at the start)
+ * after: { level, exp, holdings } expected right after the step.
  * nextLevelAt: banked seconds (from now) when the next level after the last one in the plan comes,
  * possibly after the bank ends.
  */
@@ -54,6 +55,8 @@ export async function plan(pool, account, build, goal, {
   const progress = (msg) => onProgress && onProgress(msg, until > 0 ? Math.min(1, t / until) : 0);
   let atBank = null, reachedAt = null;
   let rows = null, spent = null;   // last upgrade ranking, and the currency spent since
+  // What the plan expects you to have right after a step (for following a plan step by step).
+  const after = () => ({ level: acc.arch_level, exp, holdings: { ...hold } });
   const snapshot = () => ({ t, level: acc.arch_level, exp, earned: { ...earned }, holdings: { ...hold },
     steps: steps.length, rates: r });
 
@@ -64,7 +67,7 @@ export async function plan(pool, account, build, goal, {
     const pick = st.rows.slice().sort((x, y) => y.gain - x.gain)[0];
     if (!pick) break;
     b.stats[pick.stat] += 1;
-    steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain, fx: pick.fx });
+    steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain, fx: pick.fx, after: after() });
   }
 
   let r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
@@ -146,14 +149,14 @@ export async function plan(pool, account, build, goal, {
       if (pick) b.stats[pick.stat] += 1;
       steps.push({ t, type: 'level', level: acc.arch_level, stat: pick ? pick.stat : null,
         gain: pick ? pick.gain : 0, half95: pick ? pick.half95 : 0, relative: pick ? pick.relative : true,
-        clear: pick ? pick.clearGain : false, fx: pick ? pick.fx : null });
+        clear: pick ? pick.clearGain : false, fx: pick ? pick.fx : null, after: after() });
     } else if (buy && buy.wait <= dt) {
       const row = buy.row;
       hold[row.cost.currency] = Math.max(0, (hold[row.cost.currency] || 0) - row.cost.amount);
       acc.upgrade_levels[row.id] = row.to;
       spent = row.cost.currency;
       steps.push({ t, type: 'buy', id: row.id, name: row.name, from: row.from, to: row.to, cost: row.cost,
-        gain: row.gain, half95: row.half95, relative: row.relative, fx: row.fx });
+        gain: row.gain, half95: row.half95, relative: row.relative, fx: row.fx, after: after() });
     } else {
       break;   // bank (or horizon) used up
     }
