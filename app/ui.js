@@ -658,24 +658,35 @@ function rankTable(b, rows, c, ctx) {
     return h('td', { class: tone(r.perCost, clear) }, pctText(r.perCost * unit));
   };
 
+  const have = a.holdings[c] || 0;
+  const costCell = (r) => h('td', { class: 'num cost' + (have >= r.cost.amount ? '' : ' muted') },
+    c === 'gems' ? fmt(r.cost.amount) : fmt(r.cost.amount, 2));
+  // Highlights: best value overall (blue), the best one you can afford now (green), or both (gold).
+  const rowCls = (r) => (r === best && r === buy ? ' both' : r === buy ? ' buy' : r === best ? ' best' : '');
+
   const head = h('tr', {}, h('th', {}, isStat ? 'Stat' : 'Upgrade'),
+    isStat ? null : h('th', { class: 'num' }, 'Cost'),
     fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, FX_LABEL[k])),
     metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord) : null,
     isStat ? null : h('th', { class: 'num goal value' }, `${metric.type === 'reach' ? 'Stage' : goalWord}/${fmt(unit)}`));
 
   const body = shown.map((r) => h('tr', {
-    class: 'tap' + (r === buy ? ' buy' : r === best ? ' best' : ''),
+    class: 'tap' + rowCls(r),
     onclick: () => rankDetail(r, b, ctx, { unit, cur, best }),
   },
   h('td', { class: 'rt-name' }, isStat ? STAT_LABELS[r.stat] : nameEl(r.id),
     h('span', { class: 'muted' }, ` ${r.from}→${r.to}`)),
+  isStat ? null : costCell(r),
   fxKeys.map((k) => cell(r.fx && r.fx[k])),
   metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : 'muted'}` }, fmt(r.gain * 100, 2)) : null,
   isStat ? null : valueCell(r)));
 
   const what = abs ? 'Change in each rate, per 1,000 sec' : '% change in each rate';
-  const legend = [buy ? h('span', { class: 'key buy' }, isStat ? 'place now' : 'buy now') : null,
-    best && best !== buy ? h('span', { class: 'key best' }, 'best value') : null];
+  const legend = isStat
+    ? [best && buy ? h('span', { class: 'key both' }, 'best, place now') : best ? h('span', { class: 'key best' }, 'best point') : null]
+    : [best && best === buy ? h('span', { class: 'key both' }, 'best value, affordable now') : null,
+      best && best !== buy ? h('span', { class: 'key best' }, 'best value') : null,
+      buy && best !== buy ? h('span', { class: 'key buy' }, 'best you can afford now') : null];
   return h('div', { class: 'rt' },
     h('h3', {}, b.name),
     h('p', { class: 'muted tiny' }, isStat ? `${what}. Best ${goalWord} first.`
@@ -769,6 +780,7 @@ function rankTab() {
     details('rank-help', 'How to read this',
       h('p', { class: 'small' }, 'Each row is one more level (or one stat point). The numbers are the change in each rate compared with your build now: as a %, or (Amount gained) as the extra Exp or fragments per 1,000 sec. Green or red means it’s clear of the noise; grey means it isn’t. Tap a row for its 95% ranges. Every option runs on the same simulated runs as your build, so luck cancels out.'),
       h('p', { class: 'small' }, 'Rows are sorted by the last column: the build’s priority gained per 100 (or 10, or 1) fragments spent. So a cheap upgrade with a small gain can rank above an expensive one with a bigger gain. It’s better value for the fragments.'),
+      h('p', { class: 'small' }, 'Highlights: blue is the best value for the fragments, whether or not you can afford it yet. Green is the best value among what you can afford right now (a fallback, not a recommendation over saving for the blue one). Gold means the best value is affordable now: buy that one. Grey costs are more than you have.'),
       h('p', { class: 'small' }, '“Unclear” means it couldn’t be told apart from no change within the run limit. “Negligible” means it’s too small to matter next to the best option in that currency.'),
       h('p', { class: 'small' }, 'An upgrade can lower one rate while raising another. For example, one that makes runs last longer and go deeper can earn more Rare but less Common per second.'),
       h('p', { class: 'small' }, 'Where +1 isn’t a clear gain, +2 and +3 levels are checked too (some upgrades, like Flat Damage, only pay off at a breakpoint). Tap the row to see them.'),
