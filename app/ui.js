@@ -1109,8 +1109,18 @@ function followView(d, a) {
         h('p', {}, `Your last check-in was ${fmt(ago, ago < 10 ? 1 : 0)} hours ago. If the game kept running, check in before the next step.`),
         h('button', { class: 'small-btn', onclick: () => followCheckIn(null) }, 'Check in')));
     }
-    if (followUi.running) out.push(h('p', { class: 'muted tiny' }, 'Re-checking the plan from your numbers…'));
-    else if (f.alert) {
+    if (followUi.running) out.push(h('p', { class: 'muted tiny' }, followUi.running === 'split' ? 'Checking your stat split for the plan…' : 'Re-checking the plan from your numbers…'));
+    if (!followUi.running && f.split) {
+      const g = f.split.gain;
+      out.push(h('div', { class: 'warn small follow-bar' },
+        h('p', {}, h('strong', {}, 'A better stat split: '), `${splitDiff(f.split.from, f.split.stats)} gives `,
+          h('strong', {}, `${pctSigned(g.gain)} ${f.split.metric.type === 'reach' ? 'stage push' : f.split.metric.label}`),
+          ` (±${fmt(g.half95 * 100, 1)}). Respec in game first, then Apply. The plan is re-made from the new split.`),
+        h('div', { class: 'row wrap' },
+          h('button', { class: 'small-btn', onclick: applySplit }, 'Apply'),
+          h('button', { class: 'secondary small-btn', onclick: () => change('Kept the stat split', (dd) => { dd.follow.ignoredSplit = JSON.stringify(dd.follow.split.stats); dd.follow.split = null; }, { quiet: true }) }, 'Ignore'))));
+    }
+    if (followUi.running) { /* shown above */ } else if (f.alert) {
       out.push(h('div', { class: 'warn small follow-bar' },
         h('p', {}, h('strong', {}, 'Your numbers changed the plan. '), `The next step is now ${stepLabel(f.alert.now)} (was ${stepLabel(f.alert.was)}).`),
         h('div', { class: 'row wrap' },
@@ -1120,6 +1130,8 @@ function followView(d, a) {
           }) }, 'Use the new plan'),
           h('button', { class: 'secondary small-btn', onclick: () => change('Kept the plan', (dd) => { dd.follow.alert = null; }, { quiet: true }) }, 'Keep this plan'))));
     } else if (followUi.recheck === 'same') out.push(h('p', { class: 'muted tiny' }, 'Re-checked from your numbers: same next step.'));
+    else if (followUi.recheck === 'same+split') out.push(h('p', { class: 'muted tiny' }, 'Re-checked from your numbers: same next step, and your stat split is still the best nearby.'));
+    else if (followUi.recheck === 'replanned') out.push(h('p', { class: 'muted tiny' }, 'Re-planned with the new split.'));
   }
 
   // Expected Plan Resources, with how your numbers compared at the last check-in.
@@ -1151,7 +1163,7 @@ function followView(d, a) {
     h('p', { class: 'small' }, h('strong', {}, 'Expected Plan Resources'),
       h('span', { class: 'muted' }, f.last ? ' · under them, how your numbers compared at the last check-in' : ' · your numbers when you started following')),
     res,
-    h('p', { class: 'muted tiny' }, 'Times are seconds of your bank from when you started following.'),
+    h('p', { class: 'muted tiny' }, 'Times are seconds of your bank from the start of this plan (or its last re-plan).'),
     rows.length ? rows : h('p', { class: 'muted' }, 'Nothing to buy in this stretch.'),
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(f.horizon)),
       h('div', { class: 'step-what' }, h('strong', {}, f.end.level > f.base.level ? `Target reached: level ${f.level}` : 'End of stretch'),
@@ -1162,7 +1174,7 @@ function followView(d, a) {
       f.next >= n ? h('button', { class: 'small-btn', onclick: () => stopFollowing(true) }, 'Plan the next target') : null),
     details('follow-help', 'How Active mode works',
       h('p', { class: 'small' }, 'When you buy the next upgrade in game, tap Buy & check in. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
-      h('p', { class: 'small' }, 'After each check-in the plan is re-checked from your numbers in the background. It only speaks up if the next step changes.'),
+      h('p', { class: 'small' }, 'After each check-in the plan is re-checked from your numbers in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
       h('p', { class: 'small' }, 'Each check-in is saved to the Log right away, so nothing is lost if you never exit. If a check-in shows more than your banked time could have earned (the game ran in real time), it’s left out of the Log, and the Log starts a new entry from there.'),
       h('p', { class: 'small' }, 'Overshot a step (let the time run past it)? That’s fine: your numbers are compared with what the plan expects for the banked time you actually used, so the extra time doesn’t count as ahead or behind.'),
       h('p', { class: 'small' }, 'Changing your numbers anywhere else counts as leaving the plan.'))));
@@ -1261,32 +1273,73 @@ function followCheckIn(i) {
   });
 }
 
-/** Re-plans from your numbers in the background; speaks up only if the next step changed. */
-async function recheckFollow() {
+/** Smallest split gain worth offering mid-plan (relative; points of chance for stage push). */
+const SPLIT_MIN_GAIN = 0.01;
+
+/**
+ * Re-plans from your numbers in the background; speaks up only if the next step changed. Then
+ * checks the followed build's stat split (purchases like Flat Damage can make some points worth
+ * moving) and offers a clearly better one. With adopt, the new plan replaces the old one at once.
+ */
+async function recheckFollow({ adopt = false } = {}) {
   const d = D(), f = d.follow, b = followBuild(d);
-  if (!f || !b || f.next >= f.steps.length || followUi.running) return;
+  if (!f || !b || followUi.running) return;
   const used = f.base.bank - (d.account.banked_seconds || 0);
   const remaining = f.horizon - used;
   if (!(remaining > 1)) return;
-  followUi.running = true; followUi.recheck = null;
+  const acc = d.account;
+  const unchanged = () => { const cur = D().follow; return cur && cur.started === f.started && cur.snap === f.snap ? cur : null; };
+  followUi.running = 'plan'; followUi.recheck = null;
   if (ui.tab === 'plan') render();
   try {
-    const acc = d.account;
-    const p = await plan(getPool(), acc, b, b.goal, { bank: remaining + 1, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS });
-    const cur = D().follow;
-    if (!cur || cur.started !== f.started || cur.snap !== f.snap) return;   // something changed meanwhile
-    const now = p.steps[0] || null, was = cur.steps[cur.next] || null;
-    if (sameStep(now, was)) followUi.recheck = 'same';
-    else {
+    if (adopt || f.next < f.steps.length) {
+      const p = await plan(getPool(), acc, b, b.goal, { bank: remaining + 1, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS });
+      const cur = unchanged();
+      if (!cur) return;   // something changed meanwhile
+      const now = p.steps[0] || null, was = cur.steps[cur.next] || null;
       const next = newFollow(acc, b, p, { horizon: remaining, level: cur.level });
-      change('Re-checked the plan', (dd) => { dd.follow.alert = { now, was, next }; }, { quiet: true });
+      if (adopt) {
+        change('Re-planned with the new split', (dd) => {
+          const F = dd.follow;
+          dd.follow = { ...next, started: F.started, seg: F.seg, segId: F.segId, segSteps: F.segSteps, split: null };
+        }, { quiet: true });
+        f.snap = D().follow.snap;
+        followUi.recheck = 'replanned';
+      } else if (sameStep(now, was)) followUi.recheck = 'same';
+      else change('Re-checked the plan', (dd) => { dd.follow.alert = { now, was, next }; }, { quiet: true });
     }
+    if (adopt) return;   // the split was just chosen
+    // The stat split: only moves that are clear and worth at least SPLIT_MIN_GAIN.
+    followUi.running = 'split';
+    if (ui.tab === 'plan') render();
+    const o = await optimize(getPool(), acc, b, b.goal, { starts: [], maxSeeds: PLAN_SEEDS, timeLimitMs: 60000 });
+    if (!unchanged()) return;
+    // Not again for a split you've already turned down.
+    const worth = o.gain && o.clear && o.gain.gain >= SPLIT_MIN_GAIN && D().follow.ignoredSplit !== JSON.stringify(o.best);
+    change('Checked the stat split', (dd) => {
+      dd.follow.split = worth ? { stats: { ...o.best }, from: { ...o.start }, gain: o.gain, goal: b.goal,
+        metric: { type: o.metric.type, label: o.metric.label } } : null;
+    }, { quiet: true });
+    if (!worth && followUi.recheck === 'same') followUi.recheck = 'same+split';
   } catch (e) {
     if (!(e instanceof Cancelled)) console.error('Re-check failed', e);
   } finally {
     followUi.running = false;
     if (ui.tab === 'plan') render();
   }
+}
+
+/** Moves the followed build to the suggested split, starts a new Log entry, and re-plans. */
+function applySplit() {
+  change('Moved stat points for the plan', (dd) => {
+    const F = dd.follow, bb = dd.builds.find((y) => y.id === F.buildId);
+    bb.stats = { ...F.split.stats }; bb.reoptimize = false; bb.made_at_level = dd.account.arch_level;
+    F.split = null; F.alert = null;
+    // A different build from here: the Log entry so far stays as it is; a new one starts now.
+    F.seg = startSnapshot(dd.account, bb); F.segId = null; F.segSteps = [];
+    F.snap = snapKey(dd.account, bb);
+  });
+  recheckFollow({ adopt: true });
 }
 
 // ---- Results log -----------------------------------------------------------------------------
