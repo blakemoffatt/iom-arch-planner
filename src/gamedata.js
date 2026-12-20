@@ -48,8 +48,7 @@ export function statCaps(a) {
 }
 
 // In-game names (from the wiki, 2026-12-20). The two Flat Damage upgrades are told apart by what
-// each level adds; the Gem one of the two "Max Stamina, Stamina Mod Chance" says so. Upgrades the
-// wiki list didn't cover (Ascension-locked) spell out upstream's shorthand.
+// each level adds; the Gem one of the two "Max Stamina, Stamina Mod Chance" says so.
 const UPGRADE_FULL_NAMES = {
   3: 'Max Stamina, Stamina Mod Chance (Gem)', 4: 'Archaeology Exp Gain, Exp Mod Chance',
   5: 'Fragment Gain, Loot Mod Chance', 8: 'Unlock New Ability', 9: 'Flat Damage +1',
@@ -65,13 +64,16 @@ const UPGRADE_FULL_NAMES = {
   37: 'Super / Ultra Crit Chance', 38: 'Exp Mod Gain/Chance', 39: 'Ability Instacharge/Max Stamina',
   41: 'Polychrome Archaeology Card Bonus', 42: 'Fragment Gain', 43: 'Stamina Mod Gain',
   44: 'All Mod Chances', 45: 'Exp Gain / All Stat Point Caps',
-  // Not in the wiki list (Ascension-locked):
-  12: 'Stat Points', 17: 'Unlock Fairy, Armor Penetration', 19: 'Gleaming Stage Chance',
-  24: 'All Mod Chances (Asc 1)', 27: 'Ability Fairy, Loot Mod', 32: 'Flat Damage, Enrage Cooldown',
-  34: 'Buff Divinity', 40: 'Ultra Crit Damage, Stamina Mod Chance', 46: 'Gleaming Stage Multiplier',
-  47: 'Damage Up, Crit Damage Up', 48: 'Gold Crosshair, Auto-Tap', 49: 'Flat Damage, Ultra Crit',
-  50: 'Instacharge Chance, Stamina Mod', 51: 'Damage Up, Exp Gain', 52: 'Damage Up, Mod Multiplier Up',
-  53: 'Super Crit Damage, Exp Mod', 54: 'Max Stamina, Auto-Tap Chance', 55: 'All Mod Multipliers',
+  // Ascension 1 and 2 (wiki list, 2026-12-20). 24 shares its name with 44, so it says Asc 1.
+  17: '[Unlock Crosshair Fairies], Armor Penetration', 24: 'All Mod Chances (Asc 1)',
+  32: 'Flat Damage, Enrage Cooldown', 40: 'Ultra Crit Damage, Stamina Mod Chance',
+  47: 'Strength Skill Buff: Damage, Crit Damage', 48: 'Gold Crosshair Chance, Crosshair Auto-Tap Chance',
+  49: 'Flat Damage, Ultra Crit Chance', 50: 'Ability Instacharge, Stamina Mod Chance',
+  51: 'Damage, Archaeology Exp Gain', 53: 'Super Crit Damage, Exp Mod Gain',
+  54: 'Max Stamina, Crosshair Auto-Tap Ch.', 19: 'Gleaming Floor Chance',
+  27: '[Unlock Ability Fairy], Loot Mod Gain', 34: 'Buff Divinity: All Div Stats', 46: 'Gleaming Floor Multi',
+  52: 'Corruption buff: Damage, Speed Mod', 55: 'All Mod Multis',
+  12: 'Stat Points',   // not in the wiki list
 };
 export const upgradeName = (id) => UPGRADE_FULL_NAMES[id] || UPGRADE_NAMES[id] || `Upgrade ${id}`;
 /** Same as upgradeName: the names above are already unique. */
