@@ -264,3 +264,40 @@ td.strong { font-weight: 700; }
 .key.best { background: var(--accent-soft); color: var(--accent); }
 .rank-table.detail td { font-size: .9rem; }
 .rank-table.detail td.num { width: auto; }
+
+/* Number boxes: no built-in arrows (the steppers have their own; typing is quicker elsewhere). */
+input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+/* Builds card */
+.priority { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; }
+.priority span { color: var(--muted); font-size: .9rem; }
+.priority select { width: auto; flex: 0 1 240px; }
+.stats { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.stat { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; justify-content: stretch;
+  padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.stat:last-child { border-bottom: 0; padding-bottom: 0; }
+.stat-left { display: flex; flex-direction: column; gap: 4px; }
+.stat-fx { font-size: .8rem; line-height: 1.4; min-width: 0; }
+.rates-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.rates-table td { border: 1px solid var(--line); padding: 4px 6px; }
+.rates-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rates-table td.unit { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.rates-table tr.hl td { font-weight: 700; }
+.rates-table tr.hl td.unit, .rates-table tr.hl td.muted { font-weight: 400; }
+.btn-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.btn-row button { width: 100%; margin: 0; }
+@media (max-width: 380px) { .rates-table td.unit { white-space: normal; } .stat-fx { font-size: .75rem; } }
+
+/* Segmented toggle (Upgrades: % gain / Amount gained) */
+.seg { display: inline-flex; border: 1px solid var(--accent); border-radius: 10px; overflow: hidden; margin: 8px 0 4px; }
+.seg button { white-space: nowrap; margin: 0; border: 0; border-radius: 0; background: transparent; color: var(--accent); padding: 6px 14px; font-size: .9rem; }
+.seg button + button { border-left: 1px solid var(--accent); }
+.seg button.on { background: var(--accent); color: #fff; }
+
+/* Plan: next target */
+.target-how { font-weight: 600; margin: 0 0 10px; }
+.why p { margin: 6px 0 2px; }
+.why ul { margin: 0 0 4px; padding-left: 1.4em; }
+.why li { margin: 1px 0; }

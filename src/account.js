@@ -124,7 +124,7 @@ export function accountDiffs(cur, inc, upgradeName) {
   const ids = new Set([...Object.keys(cur.upgrade_levels), ...Object.keys(inc.upgrade_levels)]);
   for (const id of [...ids].sort((x, y) => x - y)) {
     const x = cur.upgrade_levels[id] | 0, y = inc.upgrade_levels[id] | 0;
-    if (x !== y) out.push(`#${id} ${upgradeName(+id)}: ${x} → ${y}`);
+    if (x !== y) out.push(`${upgradeName(+id)}: ${x} → ${y}`);
   }
   const ext = new Set([...Object.keys(cur.external_levels), ...Object.keys(inc.external_levels)]);
   if ([...ext].some((r) => (cur.external_levels[r] | 0) !== (inc.external_levels[r] | 0))) out.push('Other upgrades (externals) differ');

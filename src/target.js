@@ -67,7 +67,7 @@ export async function nextTarget(pool, account, builds, {
   // 2. Each build over the same stretch.
   const options = [];
   for (const b of builds) {
-    say(`${b.name}: planning ${Math.round(horizon).toLocaleString('en-US')} s…`);
+    say(`${b.name}: planning ${Math.round(horizon).toLocaleString('en-US')} sec…`);
     // A second past the stretch so a level-up landing exactly at its end is included.
     const p = await plan(pool, account, b, b.goal, { ...opt, bank: horizon + 1 });
     step++;
@@ -85,7 +85,7 @@ export async function nextTarget(pool, account, builds, {
   const floor = (account.current_max_floor | 0) + 1;
   const base = {};
   for (const [k, v] of Object.entries(valuers)) {
-    say(`Measuring your ${k === 'xp' ? 'EXP' : 'Rare'} rate now…`);
+    say(`Measuring your ${k === 'xp' ? 'Exp' : 'Rare'} rate now…`);
     base[k] = { stats: await placed(pool, account, v, opt) };
     step++;
   }

@@ -17,7 +17,7 @@ export function goalMetric(goal, account) {
     case 'rare': return { type: 'rate', col: 4, label: 'Rare' };
     case 'epic': return { type: 'rate', col: 5, label: 'Epic' };
     case 'floor': return { type: 'reach', floor: (account.current_max_floor | 0) + 1, label: 'floor push' };
-    default: return { type: 'rate', col: 1, label: 'EXP' };
+    default: return { type: 'rate', col: 1, label: 'Exp' };
   }
 }
 
@@ -149,7 +149,7 @@ function fxOf(r) {
   if (!r.also) return null;
   const out = {};
   for (const [k, d] of Object.entries(r.also)) {
-    out[k] = d.base > 0 ? { gain: d.diff / d.base, half95: d.half95 / d.base, clear: Math.abs(d.diff) > Z99 * d.se } : null;
+    out[k] = d.base > 0 ? { gain: d.diff / d.base, half95: d.half95 / d.base, abs: d.diff, absHalf95: d.half95, clear: Math.abs(d.diff) > Z99 * d.se } : null;
   }
   return out;
 }

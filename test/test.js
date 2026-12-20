@@ -58,7 +58,7 @@ await test('EXP and rare exports from the same day share one account (no level q
 });
 await test('Level 26 vs level 30 export: differences are listed', () => {
   const d = accountDiffs(imported.lvl26_exp_validation_a.account, imported.lvl30_exp.account, upgradeName);
-  return { ok: d.some((x) => x.startsWith('Arch level: 26 → 30')) && d.some((x) => x.includes('#9 ')), detail: d.join('; ') };
+  return { ok: d.some((x) => x.startsWith('Arch level: 26 → 30')) && d.some((x) => x.startsWith('Flat Damage')), detail: d.join('; ') };
 });
 await test('Stat budget and unassigned points', () => {
   const a = imported.lvl30_exp.account;

@@ -5,7 +5,7 @@
 // runs to shortlist, then the shortlist precisely. Take the best clearly positive move and repeat
 // until none is. Do that from the build's own split and a few other starts (other
 // saved builds, an even spread), then compare the finishers against the starting build.
-import { STATS, statCaps, statBudget } from './gamedata.js';
+import { STATS, STAT_LABELS, statCaps, statBudget } from './gamedata.js';
 import { engineState } from './account.js';
 import { compare, DEFAULTS, Cancelled, BLOCK } from './sim.js';
 import { effects } from './effects.js';
@@ -53,14 +53,15 @@ export function neighbours(account, stats) {
     const id = key(s);
     if (id !== key(stats) && !out.has(id)) out.set(id, { key: id, stats: s, label });
   };
+  const L = STAT_LABELS;
   for (const a of ks) for (const b of ks) {
     if (a === b) continue;
-    add([[a, -1], [b, 1]], `${a} → ${b}`);
-    add([[a, -2], [b, 2]], `2 ${a} → ${b}`);
+    add([[a, -1], [b, 1]], `${L[a]} → ${L[b]}`);
+    add([[a, -2], [b, 2]], `2 ${L[a]} → ${L[b]}`);
     for (const c of ks) {
       if (c === a || c <= b || c === b) continue;
-      add([[a, -2], [b, 1], [c, 1]], `2 ${a} → ${b}, ${c}`);   // one stat to two
-      add([[b, -1], [c, -1], [a, 2]], `${b}, ${c} → ${a}`);    // two stats to one
+      add([[a, -2], [b, 1], [c, 1]], `2 ${L[a]} → ${L[b]}, ${L[c]}`);   // one stat to two
+      add([[b, -1], [c, -1], [a, 2]], `${L[b]}, ${L[c]} → ${L[a]}`);    // two stats to one
     }
   }
   return [...out.values()];
