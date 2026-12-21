@@ -360,3 +360,8 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .ext-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(15em, 1fr)); gap: 2px 16px; }
 .ext .field { margin: 0 0 8px 28px; }
 label.check.muted { opacity: .55; }
+.card-row { display: grid; grid-template-columns: 4.5em repeat(4, 1fr); gap: 6px; align-items: end; margin-bottom: 6px; }
+.card-row .card-type { font-size: .85rem; font-weight: 600; align-self: center; }
+.card-head-row { margin-bottom: 2px; }
+.card-row .field { margin: 0; }
+.card-row select { padding-left: 4px; padding-right: 2px; }

@@ -32,7 +32,8 @@ async function placed(pool, account, build, opt) {
 async function pointGain(pool, account, build, stats, opt) {
   const r = await rank(pool, account, { ...build, stats }, build.goal, { maxSeeds: opt.maxSeeds, upgrades: false, lookahead: false });
   const best = r.rows.slice().sort((x, y) => y.gain - x.gain)[0];
-  return best && best.relative ? Math.max(0, best.gain) : 0;
+  // Stage push gains are chance points per run, not relative: still the right unit for that key.
+  return best && (best.relative || build.goal === 'floor') ? Math.max(0, best.gain) : 0;
 }
 
 /**
@@ -87,9 +88,10 @@ export async function nextTarget(pool, account, builds, {
     xp: builds.find((b) => b.goal === 'exp') || builds[0],
     rare: rareV,
     epic: builds.find((b) => b.goal === 'epic') || rareV,
+    floor: builds.find((b) => b.goal === 'floor') || builds[0],
   };
   const valuers = Object.fromEntries(keys.map((k) => [k, all[k]]));
-  const GOAL_OF = { xp: 'exp', rare: 'rare', epic: 'epic' };
+  const GOAL_OF = { xp: 'exp', rare: 'rare', epic: 'epic', floor: 'floor' };
   const keysOf = new Map();   // valuing build → the rates it values
   for (const [k, v] of Object.entries(valuers)) keysOf.set(v, [...(keysOf.get(v) || []), k]);
   const floor = (account.current_max_floor | 0) + 1;
@@ -109,10 +111,12 @@ export async function nextTarget(pool, account, builds, {
       const stats = o.build.id === v.id ? o.plan.end.stats : await placed(pool, o.end, v, opt);
       const fx = await effects(pool, engineState(account, base.get(v)), engineState(o.end, stats), maxSeeds, floor);
       for (const k of ks) {
-        const rel = fx[k].rel ?? 0;
+        // Stage push: the change in the chance per run of clearing the next stage (points).
+        const f = k === 'floor' ? { rel: fx.reach.diff, relHalf95: fx.reach.half95 } : fx[k];
+        const rel = f.rel ?? 0;
         const part = o.levelPart > 0 ? o.levelPart * await pointGain(pool, o.end, { ...v, goal: GOAL_OF[k] }, stats, opt) : 0;
         o.value[k] = rel + part;
-        o.detail[k] = { measured: rel, half95: fx[k].relHalf95 ?? 0, part, none: fx[k].rel == null };
+        o.detail[k] = { measured: rel, half95: f.relHalf95 ?? 0, part, none: f.rel == null };
       }
     }
     step += 2;

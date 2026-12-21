@@ -280,6 +280,12 @@ function buildsTab() {
     out.push(h('section', { class: 'card' }, h('h2', {}, 'No builds yet'),
       h('p', { class: 'muted' }, 'Import one from the Arch optimizer (Settings), or add a blank one.')));
   }
+  if (d.builds.length > 1) {
+    const ok = d.builds.filter((b) => canOptimize(a, b));
+    out.push(h('section', { class: 'card row' },
+      h('button', { class: 'small-btn', disabled: !ok.length, onclick: () => queueOptimize(ok.map((b) => b.id)) }, 'Optimize all'),
+      h('span', { class: 'muted tiny' }, 'Runs each build’s optimizer in turn. Results stay on each card until you apply or close them.')));
+  }
   for (const b of d.builds) out.push(buildCard(a, b));
   out.push(h('div', { class: 'row' },
     h('button', { class: 'secondary', onclick: () => {
@@ -294,43 +300,69 @@ function buildsTab() {
 }
 
 // ---- Optimizer (per build) -------------------------------------------------------------------
-const optState = { buildId: null, key: null, running: false, cancelled: false, progress: null, result: null, error: null };
+// One optimizer job per build, kept until you close it: results stay put while another build runs.
+// Jobs share the workers, so they run one at a time; the rest wait in the queue.
+const opt = { jobs: new Map(), queue: [], current: null };
+const optBusy = () => !!opt.current;
 const optKey = (a, b) => [getPool().prepare(engineState(a, b.stats)).hash, b.goal, D().settings.maxSeeds,
   D().builds.map((x) => `${x.id}:${STATS.map((s) => x.stats[s] | 0).join('-')}`).join(','), a.current_max_floor].join('|');
+const canOptimize = (a, b) => unassigned(a, b) >= 0 && !overCap(a, b).length;
 
-async function runOptimize(a, b) {
-  const d = D();
-  const key = optKey(a, b);
-  Object.assign(optState, { buildId: b.id, key, running: true, cancelled: false, progress: null, result: null, error: null });
+function queueOptimize(ids) {
+  for (const id of ids) {
+    const j = opt.jobs.get(id);
+    if (j && (j.status === 'queued' || j.status === 'running')) continue;
+    opt.jobs.set(id, { status: 'queued' });
+    opt.queue.push(id);
+  }
   render();
+  runQueue();
+}
+
+async function runQueue() {
+  if (opt.current) return;
+  const id = opt.queue.shift();
+  if (id == null) return;
+  const d = D(), a = d.account, b = d.builds.find((x) => x.id === id);
+  const job = opt.jobs.get(id);
+  if (!b || !job || job.status !== 'queued') { runQueue(); return; }
+  opt.current = id;
+  Object.assign(job, { status: 'running', key: optKey(a, b), cancelled: false, progress: null, t0: performance.now() });
+  if (ui.tab === 'builds') render();
   const starts = [
     ...d.builds.filter((x) => x.id !== b.id).map((x) => ({ label: x.name, stats: x.stats })),
     { label: 'Even spread', stats: evenSplit(a) },
   ];
-  const t0 = performance.now();
   const limit = (d.settings.optSeconds || 120) * 1000;
   const tick = () => {
-    const el = document.getElementById('opt-status');
-    const bar = document.getElementById('opt-bar');
-    const p = optState.progress;
+    const el = document.getElementById(`opt-status-${id}`);
+    const bar = document.getElementById(`opt-bar-${id}`);
+    const p = job.progress;
     if (el && p) el.textContent = `Start ${p.start + 1} of ${p.of} (${p.label}): ${p.moves} move${p.moves === 1 ? '' : 's'} taken, checking ${p.options} nearby splits…`;
-    if (bar) bar.style.width = `${Math.min(100, (performance.now() - t0) / limit * 100)}%`;
+    if (bar) bar.style.width = `${Math.min(100, (performance.now() - job.t0) / limit * 100)}%`;
   };
   const timer = setInterval(tick, 250);
   try {
-    const result = await optimize(getPool(), a, b, b.goal, {
+    job.result = await optimize(getPool(), a, b, b.goal, {
       starts, maxSeeds: d.settings.maxSeeds, timeLimitMs: limit,
-      isCancelled: () => optState.cancelled || optState.buildId !== b.id,
-      onProgress: (p) => { optState.progress = p; tick(); },
+      isCancelled: () => job.cancelled || opt.jobs.get(id) !== job,
+      onProgress: (p) => { job.progress = p; tick(); },
     });
-    if (optState.buildId !== b.id) return;
-    Object.assign(optState, { running: false, result });
+    job.status = 'done';
   } catch (e) {
-    if (optState.buildId !== b.id) return;
-    optState.running = false;
-    if (!(e instanceof Cancelled)) optState.error = e.message; else optState.buildId = null;
+    if (e instanceof Cancelled) opt.jobs.delete(id);
+    else Object.assign(job, { status: 'error', error: e.message });
   } finally { clearInterval(timer); }
+  opt.current = null;
   if (ui.tab === 'builds') render();
+  runQueue();
+}
+
+function stopJob(id) {
+  const j = opt.jobs.get(id);
+  if (!j) return;
+  if (j.status === 'running') j.cancelled = true;
+  else { opt.jobs.delete(id); opt.queue = opt.queue.filter((x) => x !== id); render(); }
 }
 
 const splitText = (s) => STATS.filter((k) => s[k]).map((k) => `${STAT_LABELS[k]} ${s[k]}`).join(' · ');
@@ -356,19 +388,24 @@ function effectsLine(fx, a) {
 }
 
 function optimizePanel(a, b) {
-  if (optState.buildId !== b.id) return null;
+  const job = opt.jobs.get(b.id);
+  if (!job) return null;
   const metric = goalMetric(b.goal, a);
-  if (optState.running) {
-    return h('div', { class: 'opt' },
-      h('p', { class: 'small', id: 'opt-status' }, 'Starting…'),
-      h('div', { class: 'progress' }, h('div', { id: 'opt-bar' })),
-      h('button', { class: 'secondary small-btn', onclick: () => { optState.cancelled = true; } }, 'Stop'));
+  const close = h('button', { class: 'secondary small-btn', onclick: () => { opt.jobs.delete(b.id); render(); } }, 'Close');
+  if (job.status === 'queued') {
+    const ahead = (opt.current != null ? 1 : 0) + opt.queue.indexOf(b.id);
+    return h('div', { class: 'opt row' }, h('span', { class: 'small muted' }, `Queued: starts after ${ahead} other build${ahead === 1 ? '' : 's'}.`),
+      h('button', { class: 'secondary small-btn', onclick: () => stopJob(b.id) }, 'Cancel'));
   }
-  if (optState.error) return h('p', { class: 'warn small' }, `Optimizer failed: ${optState.error}`);
-  const o = optState.result;
-  if (!o) return null;
-  const stale = optState.key !== optKey(a, b);
-  const close = h('button', { class: 'secondary small-btn', onclick: () => { optState.buildId = null; render(); } }, 'Close');
+  if (job.status === 'running') {
+    return h('div', { class: 'opt' },
+      h('p', { class: 'small', id: `opt-status-${b.id}` }, 'Starting…'),
+      h('div', { class: 'progress' }, h('div', { id: `opt-bar-${b.id}` })),
+      h('button', { class: 'secondary small-btn', onclick: () => stopJob(b.id) }, 'Stop'));
+  }
+  if (job.status === 'error') return h('div', { class: 'warn small row' }, `Optimizer failed: ${job.error}`, close);
+  const o = job.result;
+  const stale = job.key !== optKey(a, b);
   const runs = details(`opt-runs-${b.id}`, 'What it tried',
     o.runs.map((r) => h('p', { class: 'small' }, h('strong', {}, `From ${r.label}: `),
       r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`).join(', ') : 'no clearly better move',
@@ -389,7 +426,7 @@ function optimizePanel(a, b) {
     runs,
     h('div', { class: 'row wrap' },
       h('button', { class: 'small-btn', disabled: stale, onclick: () => {
-        optState.buildId = null;
+        opt.jobs.delete(b.id);
         change(`${b.name}: optimized split`, (d) => {
           const x = d.builds.find((y) => y.id === b.id);
           x.stats = { ...o.best }; x.reoptimize = false; x.made_at_level = d.account.arch_level;
@@ -398,7 +435,7 @@ function optimizePanel(a, b) {
       h('button', { class: 'secondary small-btn', disabled: stale, onclick: () => {
         const name = prompt('Name for the new build', `${b.name} (optimized)`);
         if (name == null) return;
-        optState.buildId = null;
+        opt.jobs.delete(b.id);
         change(`Added ${name}`, (d) => {
           const src = d.builds.find((y) => y.id === b.id);
           d.builds.splice(d.builds.indexOf(src) + 1, 0, newBuild(name.trim() || `${b.name} (optimized)`, b.goal, { ...o.best }, d.account));
@@ -453,9 +490,9 @@ function buildCard(a, b) {
     ratesEl,
     optimizePanel(a, b),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'small-btn', disabled: optState.running || left < 0 || over.length > 0,
+      h('button', { class: 'small-btn', disabled: !canOptimize(a, b) || ['queued', 'running'].includes((opt.jobs.get(b.id) || {}).status),
         title: 'Search nearby stat splits for a better one for this priority',
-        onclick: () => runOptimize(a, b) }, 'Optimize'),
+        onclick: () => queueOptimize([b.id]) }, 'Optimize'),
       h('button', { class: 'secondary small-btn', onclick: () => {
         const name = prompt('Rename build', b.name);
         if (name && name.trim()) change(`Renamed to ${name.trim()}`, (d) => { d.builds.find((x) => x.id === b.id).name = name.trim(); });
@@ -782,8 +819,8 @@ function rankTab() {
       [['pct', '% gain'], ['abs', 'Amount gained']].map(([m, l]) => h('button', {
         type: 'button', class: rank.mode === m ? 'on' : '', 'aria-pressed': rank.mode === m ? 'true' : 'false',
         onclick: () => { rank.mode = m; render(); } }, l))),
-    h('p', { class: 'muted tiny' }, rank.mode === 'abs' ? 'Change in each rate per 1,000 sec.' : '% change in each rate.',
-      ' Rows are sorted by the last column: the priority gained per unit spent. Tap a row to buy or see more.'),
+    h('p', { class: 'muted tiny' }, rank.mode === 'abs' ? 'Change in each rate per 1,000 sec.' : '% change in each rate.', h('br'),
+      'Rows are sorted by the last column: the priority gained per unit spent.', h('br'), 'Tap a row to buy or see more.'),
     h('div', { class: 'rt-foot tiny muted' }, h('span', { class: 'key best' }, 'best value'),
       h('span', { class: 'key buy' }, 'best you can afford now'), h('span', { class: 'key both' }, 'best value, affordable now'),
       h('span', {}, h('span', { class: 'chip chip-muted' }, 'Stage N'), ' unlocks at that max stage')),
@@ -824,7 +861,7 @@ const planState = { key: null, result: null, running: null, progress: '', frac: 
 const PLAN_SEEDS = 10000;
 
 /** The rates the Plan values options on (at least one), and the builds it plans. */
-const planKeys = (d) => { const k = PLAN_KEYS.filter((x) => (d.settings.planKeys || PLAN_KEYS).includes(x)); return k.length ? k : ['xp']; };
+const planKeys = (d) => { const k = PLAN_KEYS.filter((x) => (d.settings.planKeys || ['xp', 'rare', 'epic']).includes(x)); return k.length ? k : ['xp']; };
 const planBuilds = (d) => { const bs = d.builds.filter((b) => !b.noPlan); return bs.length ? bs : d.builds.slice(0, 1); };
 const planKey = (a, d) => [planBuilds(d).map((b) => `${b.id}:${b.goal}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
   planKeys(d).join('+'), a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
@@ -892,9 +929,11 @@ function stepRow(s, a, b) {
 }
 
 const pctSigned = (v) => `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 1)}%`;
-const RATE_NAME = { xp: 'Exp gain', rare: 'Rare Fragment gain', epic: 'Epic Fragment gain' };
-const KEY_LABEL = { xp: 'Exp Gain', rare: 'Rare Fragments', epic: 'Epic Fragments' };
-const PLAN_KEYS = ['xp', 'rare', 'epic'];
+const RATE_NAME = { xp: 'Exp gain', rare: 'Rare Fragment gain', epic: 'Epic Fragment gain', floor: 'Chance to Push Next Stage' };
+const KEY_LABEL = { xp: 'Exp Gain', rare: 'Rare Fragments', epic: 'Epic Fragments', floor: 'Max Stage' };
+const PLAN_KEYS = ['xp', 'rare', 'epic', 'floor'];
+/** An option's value on one key: % for rates, chance points per run for stage push. */
+const valText = (k, v) => (k === 'floor' ? `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 2)} pts` : pctSigned(v));
 
 /** What an option gets you, in words: the level (or part of it) and how many upgrades of each kind. */
 function gets(o, L) {
@@ -946,8 +985,8 @@ function reason(res, decide) {
   // Compared with the runner-up on the deciding rate.
   const gap = win.value[decide] - next.value[decide];
   const noise = Math.hypot(win.detail[decide].half95, next.detail[decide].half95);
-  const close = gap < Math.max(0.002, noise);
-  const vs = (k, x, y) => `${pctSigned(x.value[k])} vs ${pctSigned(y.value[k])}`;
+  const close = gap < Math.max(decide === 'floor' ? 0.0005 : 0.002, noise);
+  const vs = (k, x, y) => `${valText(k, x.value[k])} vs ${valText(k, y.value[k])}`;
   const faster = lv[0];
   // Why a build that doesn't level can still end with more Exp gain.
   const viaUpgrades = (o) => !o.leveled && faster.leveled && faster !== o
@@ -1114,7 +1153,7 @@ function compareTable(res, decide, chosen) {
       sec(`After ${secs(res.horizon)}`),
       row(`Level ${res.level}`, (o) => (o.leveled ? '✓ reached' : `${fmt(o.levelPart * 100)}%`)),
       res.keys.map((k) => row(RATE_NAME[k], (o) => (o.detail[k] && o.detail[k].none ? h('span', { class: 'muted' }, '–')
-        : h('span', { class: tone(k, o) }, pctSigned(o.value[k]))))),
+        : h('span', { class: tone(k, o) }, valText(k, o.value[k]))))),
       ids.length ? sec('Upgrades') : null,
       ids.map((id) => row(nameEl(id), (o) => span(o, id))),
       anyPoints ? row('Stat points', points) : null,
@@ -1190,7 +1229,7 @@ function planTab() {
     compareTable(res, decide, chosen),
     details('target-help', 'How this is worked out',
       h('p', { class: 'small' }, `The stretch is the time to level ${res.level} on whichever build gets there first, or your bank if that ends sooner. Each build runs that stretch, buying the best clear upgrade per currency as it becomes affordable (for that build’s goal).`),
-      h('p', { class: 'small' }, `Then it measures where each one leaves you: ${res.keys.map((k) => `your ${RATE_NAME[k].replace(' gain', '')} rate on ${res.valuers[k].name}`).join(', ')}, against now. (Each rate is measured on your build with that priority.) A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
+      h('p', { class: 'small' }, `Then it measures where each one leaves you: ${res.keys.map((k) => (k === 'floor' ? `your chance to push the next stage on ${res.valuers[k].name}` : `your ${RATE_NAME[k].replace(' gain', '')} rate on ${res.valuers[k].name}`)).join(', ')}, against now. (Each rate is measured on your build with that priority.) A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
       h('p', { class: 'small' }, 'Re-run it at every check-in: stat points get less valuable as you level, and caps and breakpoints change the answer.'))));
 
   // Timeline for the chosen option.
@@ -1801,7 +1840,7 @@ function extControl(a, g) {
     return checkRow(g.name, v >= 1, (on) => setRows(g.name, on ? 1 : 0), { help: ignored });
   }
   if (g.ui_type === 'pet') {
-    const pet = g.name.replace(' Quest Rank', '');
+    const pet = g.name.replace(' Pet Quest Rank', ' Quest');
     return h('div', { class: 'ext' }, checkRow(`${pet} unlocked`, v >= 0, (on) => setRows(pet, on ? 0 : -1)),
       v >= 0 ? numberField('Quest rank', v, (n) => setRows(g.name, Math.min(g.max, Math.max(0, n))), { help: `0 to ${g.max}` }) : null);
   }
@@ -1842,9 +1881,17 @@ function otherSettings(a) {
       h('div', { class: 'ext-list' }, groups.map((g) => extControl(a, g))),
       a.asc2_unlocked ? null : h('p', { class: 'muted tiny' }, 'Kromak Statue, World Quest 22 and Divine Challenges 14 and 17 show once Ascension 2 is unlocked.')),
     details('acc-cards', 'Cards',
-      h('div', { class: 'grid4' }, BLOCK_IDS.filter(cardOpen).map((id) => h('label', { class: 'field' }, h('span', {}, id),
-        h('select', { onchange: (e) => setAcc(`Card ${id}`, (x) => { x.cards[id] = parseInt(e.target.value, 10); }) },
-          CARD_LEVELS.slice(0, top + 1).map((l, i) => h('option', { value: i, selected: i === Math.min(a.cards[id] | 0, top) }, l)))))),
+      // One row per block type, tiers 1–4 across.
+      h('div', { class: 'card-row card-head-row' }, h('span'), (a.asc2_unlocked ? [1, 2, 3, 4] : [1, 2, 3]).map((n) => h('span', { class: 'tiny muted' }, `Tier ${n}`))),
+      ['dirt', 'com', 'rare', 'epic', 'leg', 'myth', 'div'].map((t) => {
+        const ids = BLOCK_IDS.filter((id) => id.replace(/\d$/, '') === t);
+        if (!ids.some(cardOpen)) return null;
+        return h('div', { class: 'card-row' }, h('span', { class: 'card-type' }, t === 'div' ? 'Divine' : t === 'dirt' ? 'Dirt' : CURRENCY_LABELS[t]),
+          ids.map((id) => (cardOpen(id) ? h('label', { class: 'field' },
+            h('select', { 'aria-label': `${t} tier ${id.slice(-1)}`, onchange: (e) => setAcc(`Card ${id}`, (x) => { x.cards[id] = parseInt(e.target.value, 10); }) },
+              CARD_LEVELS.slice(0, top + 1).map((l, i) => h('option', { value: i, selected: i === Math.min(a.cards[id] | 0, top) }, l))))
+            : h('span'))));
+      }),
       a.hades_unlocked ? numberField('Total infernal cards', a.total_infernal_cards, (v) => setAcc('Infernal cards', (x) => { x.total_infernal_cards = v; }))
         : h('p', { class: 'muted tiny' }, 'Infernal cards need the Hades idol (Idols card, Divine).'),
       a.asc1_unlocked && a.asc2_unlocked ? null : h('p', { class: 'muted tiny' }, `${a.asc1_unlocked ? '' : 'Divine cards need Ascension 1. '}Tier 4 cards need Ascension 2.`)));
@@ -2054,6 +2101,6 @@ store.subscribe(() => {
 });
 render();
 startUpdates({
-  isBusy: () => !!(planState.running || optState.running || rank.running || followUi.running),
+  isBusy: () => !!(planState.running || optBusy() || rank.running || followUi.running),
   getTab: () => ui.tab,
 });
