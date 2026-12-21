@@ -430,11 +430,10 @@ function buildCard(a, b) {
   ui.ratesEls.set(b.id, ratesEl);
   fillRates(b, ratesEl);
 
-  return h('section', { class: 'card' },
-    h('div', { class: 'card-head' },
+  return foldCard(`build-${b.id}`, '', [
       h('h2', {}, b.name),
       left !== 0 ? h('span', { class: 'chip ' + (left > 0 ? 'chip-accent' : 'chip-bad') },
-        left > 0 ? `${left} point${left > 1 ? 's' : ''} to place` : `${-left} over budget`) : null),
+        left > 0 ? `${left} point${left > 1 ? 's' : ''} to place` : `${-left} over budget`) : null],
     h('label', { class: 'priority' }, h('span', {}, 'Priority:'),
       h('select', { onchange: (e) => change(`${b.name}: priority ${GOALS[e.target.value].label}`,
         (d) => { d.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
@@ -464,6 +463,20 @@ function buildCard(a, b) {
       }) }, 'Copy'),
       h('button', { class: 'secondary small-btn danger', onclick: () => change(`Deleted ${b.name}`,
         (d) => { d.builds = d.builds.filter((x) => x.id !== b.id); }) }, 'Delete')));
+}
+
+// Cards that fold away. Which ones are folded is kept on this device (not part of your data).
+const FOLD_KEY = 'archPlanner.folded';
+const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || []; } catch { return []; } })());
+/** A card whose header row folds it: head is the header's contents, the rest is the body. */
+function foldCard(id, cls, head, ...body) {
+  const el = h('details', { class: `card fold-card ${cls}`, open: !folded.has(id) },
+    h('summary', { class: 'card-head' }, head), ...body);
+  el.addEventListener('toggle', () => {
+    if (el.open) folded.delete(id); else folded.add(id);
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch { /* not saved */ }
+  });
+  return el;
 }
 
 const rateKey = (a, b) => getPool().prepare(engineState(a, b.stats)).hash + '|' + D().settings.rateSeeds
@@ -773,8 +786,8 @@ function rankTab() {
     const title = isStat ? 'Stat Points' : c === 'gems' ? 'Gem upgrades' : `${CURRENCY_LABELS[c]} upgrades`;
     const have = isStat ? (anyPoint ? 'points to place' : 'value of your next point')
       : `you have ${c === 'gems' ? fmt(a.holdings[c] || 0) : fmt(a.holdings[c] || 0, 2)}`;
-    return h('section', { class: 'card' + (stale ? ' stale' : '') },
-      h('div', { class: 'card-head' }, h('h2', {}, title), h('span', { class: 'muted small' }, have)),
+    return foldCard(`rank-${c}`, stale ? 'stale' : '',
+      [h('h2', {}, title), h('span', { class: 'muted small' }, have)],
       builds.filter((b) => groupsBy[b.id].has(c)).map((b) => rankTable(b, groupsBy[b.id].get(c), c,
         { a, res: results[b.id], rates: stale ? null : rank.rates, stale })));
   });
