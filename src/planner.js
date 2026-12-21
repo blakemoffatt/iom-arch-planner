@@ -55,6 +55,7 @@ export async function plan(pool, account, build, goal, {
   const progress = (msg) => onProgress && onProgress(msg, until > 0 ? Math.min(1, t / until) : 0);
   let atBank = null, reachedAt = null;
   let rows = null, spent = null;   // last upgrade ranking, and the currency spent since
+  let peek = null;   // upgrades the next max stage unlocks that would beat what's open now
   // What the plan expects you to have right after a step (for following a plan step by step).
   const after = () => ({ level: acc.arch_level, exp, holdings: { ...hold } });
   const snapshot = () => ({ t, level: acc.arch_level, exp, earned: { ...earned }, holdings: { ...hold },
@@ -92,7 +93,16 @@ export async function plan(pool, account, build, goal, {
       // currency just spent (other gains barely move between single purchases).
       if (!rows) {
         progress(`Ranking upgrades (step ${steps.length + 1})…`);
-        rows = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false })).rows;
+        rows = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false, peek: peek === null })).rows;
+        if (peek === null) {
+          // The first ranking also measures the next stage's upgrades: note any that beat the best
+          // open upgrade in their currency, then drop them (they can't be bought).
+          const open = new Map();
+          for (const row of rows) if (!row.locked && row.clearGain) open.set(row.cost.currency, Math.max(open.get(row.cost.currency) || 0, row.perCost));
+          peek = rows.filter((row) => row.locked && row.clearGain && row.perCost > (open.get(row.cost.currency) || 0))
+            .map(({ result, lookahead, ...x }) => x);
+          rows = rows.filter((row) => !row.locked);
+        }
       } else if (spent) {
         progress(`Re-ranking ${spent} upgrades (step ${steps.length + 1})…`);
         const fresh = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false, currency: spent })).rows;
@@ -170,7 +180,7 @@ export async function plan(pool, account, build, goal, {
   return {
     atBank, reachedAt, stop,
     goal, bank, purchases, target,
-    steps, earned, start,
+    steps, earned, start, peek: peek || [],
     end: { t, level: acc.arch_level, exp, holdings: hold, stats: b.stats, upgrade_levels: acc.upgrade_levels, rates: r },
     nextLevelAt: r.xp > 0 ? t + need / r.xp : Infinity,
     ms: performance.now() - started,

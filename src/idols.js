@@ -152,3 +152,57 @@ export function craftable(a, fragments) {
   }
   return out;
 }
+
+/**
+ * Fragments to craft until every idol goal of one type is met (goals: { id: count wanted }).
+ * Crafts in order (craft as you go): each costs the next craft cost, and each pick is random from
+ * the pool, which grows as the type's total passes unlock counts. Idol Tokens aren't counted.
+ * Returns null when the type has no goal above what you own, else { avg, p90, crafts (average),
+ * craftsP90, blocked: [{ name, why }] } — blocked goals need something crafting can't give
+ * (Obelisk level, Arch level, ascension) and are left out of the numbers.
+ */
+export function goalCost(a, type, goals, runs = 600) {
+  const list = shownIdols(a, type);
+  const start = Object.fromEntries(list.map((i) => [i.id, idolCount(a, i)]));
+  const total0 = typeTotal(a, type);
+  const blocked = [];
+  const want = [];
+  for (const i of list) {
+    const g = Math.min(i.cap, (goals || {})[i.id] | 0);
+    if (!(g > start[i.id])) continue;
+    // Open at some total? Then crafting gets there; otherwise something else is in the way.
+    const st = idolState(a, i, 1e9, start[i.id]);
+    if (start[i.id] === 0 && !st.open) { blocked.push({ name: i.name, why: st.why }); continue; }
+    want.push({ i, g });
+  }
+  if (!want.length) return blocked.length ? { avg: 0, p90: 0, crafts: 0, craftsP90: 0, blocked } : null;
+  const n0 = craftedFrom(typeCost(a, type));
+  const rand = rng(777);
+  const spent = [], counts = [];
+  const LIMIT = 20000;
+  for (let r = 0; r < runs; r++) {
+    const have = { ...start };
+    let k = 0, cost = 0;
+    while (k < LIMIT && want.some((w) => have[w.i.id] < w.g)) {
+      const pool = list.filter((i) => have[i.id] < i.cap && (have[i.id] > 0 || idolState(a, i, total0 + k, 0).open));
+      if (!pool.length) break;
+      cost += craftCost(n0 + k);
+      k++;
+      have[pool[Math.floor(rand() * pool.length)].id]++;
+    }
+    spent.push(cost); counts.push(k);
+  }
+  const at = (xs, q) => xs.slice().sort((x, y) => x - y)[Math.min(xs.length - 1, Math.floor(q * xs.length))];
+  return { avg: spent.reduce((s, x) => s + x, 0) / runs, p90: at(spent, 0.9),
+    crafts: counts.reduce((s, x) => s + x, 0) / runs, craftsP90: at(counts, 0.9), blocked };
+}
+
+/** goalCost for every type with a goal: [{ type, ...goalCost }]. */
+export function idolGoals(a) {
+  const out = [];
+  for (const type of IDOL_TYPES) {
+    const g = goalCost(a, type, a.idol_goals || {});
+    if (g) out.push({ type, ...g });
+  }
+  return out;
+}

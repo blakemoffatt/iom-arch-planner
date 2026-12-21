@@ -44,8 +44,10 @@ async function pointGain(pool, account, build, stats, opt) {
  * value.xp: % change in EXP rate on the EXP build (relative, 0.02 = +2%), counting a part-level.
  */
 export async function nextTarget(pool, account, builds, {
-  bank, rateSeeds, maxSeeds, onProgress = null, horizonCap = 400000,
+  bank, rateSeeds, maxSeeds, onProgress = null, horizonCap = 400000, keys = ['xp', 'rare', 'epic'],
 } = {}) {
+  // keys: the rates to value each option on. Each one can need its own valuing build, so leaving
+  // one out can save a measurement per option.
   const opt = { rateSeeds, maxSeeds };
   const L = account.arch_level + 1;
   let step = 0;
@@ -80,11 +82,13 @@ export async function nextTarget(pool, account, builds, {
   // 3. Value each end state: Exp rate on the Exp build, Rare on the Rare build, Epic on the Epic
   // build (each falls back to another build if there's none with that priority). One measurement
   // per valuing build gives every rate, so a build that values two of them is only run once.
-  const valuers = {
+  const rareV = builds.find((b) => b.goal === 'rare') || builds.find((b) => b.goal !== 'exp') || builds[0];
+  const all = {
     xp: builds.find((b) => b.goal === 'exp') || builds[0],
-    rare: builds.find((b) => b.goal === 'rare') || builds.find((b) => b.goal !== 'exp') || builds[0],
+    rare: rareV,
+    epic: builds.find((b) => b.goal === 'epic') || rareV,
   };
-  valuers.epic = builds.find((b) => b.goal === 'epic') || valuers.rare;
+  const valuers = Object.fromEntries(keys.map((k) => [k, all[k]]));
   const GOAL_OF = { xp: 'exp', rare: 'rare', epic: 'epic' };
   const keysOf = new Map();   // valuing build → the rates it values
   for (const [k, v] of Object.entries(valuers)) keysOf.set(v, [...(keysOf.get(v) || []), k]);
@@ -114,5 +118,5 @@ export async function nextTarget(pool, account, builds, {
     step += 2;
   }
   const pick = (k) => options.slice().sort((x, y) => y.value[k] - x.value[k])[0].build.id;
-  return { horizon, level: L, toLevel, valuers, options, best: { xp: pick('xp'), rare: pick('rare'), epic: pick('epic') } };
+  return { horizon, level: L, toLevel, valuers, keys, options, best: Object.fromEntries(keys.map((k) => [k, pick(k)])) };
 }

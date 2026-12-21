@@ -11,7 +11,7 @@ export function newAccount() {
     upgrade_levels: {}, external_levels: {}, cards: {},
     holdings: Object.fromEntries(HOLDING_KEYS.map((k) => [k, 0])),
     banked_seconds: 0,
-    obelisk_level: null, idols: {}, idol_costs: {},
+    obelisk_level: null, idols: {}, idol_costs: {}, idol_goals: {},
     updated_at: new Date().toISOString(),
   };
 }
@@ -137,7 +137,7 @@ export function accountDiffs(cur, inc, upgradeName) {
 /** Copies the imported game levels onto an account, keeping its EXP, holdings and bank. */
 export function adoptLevels(cur, inc) {
   const keep = { current_exp: cur.current_exp, holdings: cur.holdings, banked_seconds: cur.banked_seconds,
-    obelisk_level: cur.obelisk_level ?? null, idols: cur.idols || {}, idol_costs: cur.idol_costs || {} };
+    obelisk_level: cur.obelisk_level ?? null, idols: cur.idols || {}, idol_costs: cur.idol_costs || {}, idol_goals: cur.idol_goals || {} };
   const hasHoldings = Object.values(inc.holdings).some((v) => v > 0);
   return { ...inc, ...keep, holdings: hasHoldings ? inc.holdings : cur.holdings,
     updated_at: new Date().toISOString() };

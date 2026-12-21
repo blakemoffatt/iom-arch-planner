@@ -341,3 +341,19 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .fold-card > summary::before { content: '▶'; font-size: .7rem; color: var(--muted); margin-right: 8px; }
 .fold-card[open] > summary::before { content: '▼'; }
 .fold-card:not([open]) > summary { margin-bottom: 0; }
+/* Column headings centred over their numbers (the name column stays left) */
+.rank-table th, .rank-table th.num { text-align: center; }
+.rank-table th:first-child { text-align: left; }
+.rank-table tr.locked td { opacity: .65; }
+/* Folding sections inside a card (each build under an upgrade tier) */
+.fold-sub > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.fold-sub > summary::-webkit-details-marker { display: none; }
+.fold-sub > summary::before { content: '▶'; font-size: .65rem; color: var(--muted); }
+.fold-sub[open] > summary::before { content: '▼'; }
+.fold-sub > summary h3 { margin: 0; }
+/* Rows of checkboxes */
+.checks { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.checks .check { margin: 4px 0; }
+.field.decide { max-width: 16em; margin-bottom: 8px; }
+.warn-text { color: var(--warn-fg); }
+.goal-table td:first-child { white-space: normal; }

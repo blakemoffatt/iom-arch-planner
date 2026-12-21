@@ -1,6 +1,6 @@
 // Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
 import { fromOptimizerExport, engineState, accountDiffs, newBuild, unassigned } from '../src/account.js';
-import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps } from '../src/gamedata.js';
+import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps, nextStageUnlocks } from '../src/gamedata.js';
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
@@ -9,7 +9,7 @@ import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget } from '../src/target.js';
-import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS } from '../src/idols.js';
+import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
 import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey } from '../src/follow.js';
 import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
@@ -343,6 +343,19 @@ await test('Idols: craft cost, crafted count from the game\'s cost, pool and unl
     detail: `cost(33) ${craftCost(33).toFixed(3)}; Eros: ${eros}; Hera at 95: ${hera}; 100 Common buys ${c.crafts} (${c.spent.toFixed(2)}); 9 crafts: ${JSON.stringify(Object.fromEntries(Object.entries(ex.per).filter(([, v]) => v).map(([k, v]) => [k, +v.toFixed(2)])))}, unlocks ${JSON.stringify(ex.unlocks)}` };
 });
 
+await test('Idol goal: 5 Minos from 7 Rare (2 crafted) is about 250 Rare; a goal behind Obelisk level is blocked', () => {
+  const acc = { arch_level: 30, obelisk_level: 34, external_levels: {}, holdings: {},
+    idols: { apollo: 7 }, idol_costs: { rare: 1.21 } };
+  const g = goalCost(acc, 'rare', { minos: 5 });
+  const apollo = goalCost(acc, 'rare', { apollo: 9 });   // only Apollo in the pool: 2 crafts, 1.21 + 1.33
+  const none = goalCost(acc, 'rare', { apollo: 5 });      // already owned
+  const hera = goalCost({ ...acc, obelisk_level: 20 }, 'com', { hera: 1 });
+  return { ok: g.avg > 220 && g.avg < 285 && g.p90 > g.avg && g.crafts > 30 && g.crafts < 37 && !g.blocked.length
+      && Math.abs(apollo.avg - (craftCost(2) + craftCost(3))) < 1e-9 && apollo.crafts === 2 && none === null
+      && hera.blocked.length === 1 && /Obelisk/.test(hera.blocked[0].why),
+    detail: `Minos 5: ${g.avg.toFixed(1)} Rare avg, 90% ${g.p90.toFixed(1)}, ${g.crafts.toFixed(1)} crafts; Hera: ${hera.blocked[0] && hera.blocked[0].why}` };
+});
+
 // ---- results log (step 6) ----
 await test('Log: EXP between levels; a tracked bank counts purchases and what they cost', () => {
   const ok1 = Math.abs(expBetween(26, 200, 27, 0) - (expToNext(26) - 200)) < 1e-9
@@ -367,6 +380,16 @@ await test('Log: validation rows predict within a few percent (A 18,513 s, B 23,
   const sum = summarize(rows, preds);
   return { ok: Math.abs(a.xp.ratio - 1) < 0.03 && Math.abs(b.xp.ratio - 1) < 0.08 && a.xp.low === a.xp.high && b.xp.low < b.xp.high,
     detail: `A: ${(a.xp.ratio * 100).toFixed(1)}% (engine ${Math.round(a.secondsForExp).toLocaleString()} s); B: ${(b.xp.ratio * 100).toFixed(1)}% (range ${Math.round(b.xp.low)}–${Math.round(b.xp.high)} EXP, engine ${Math.round(b.secondsForExp).toLocaleString()} s); overall ${(sum.xp.ratio * 100).toFixed(1)}%` };
+});
+
+await test('Next stage unlocks: max stage 7 opens Flat Damage, Super Crit Chance at stage 9 (ranked as locked)', async () => {
+  const acc = imported.lvl30_rare.account;
+  const next = nextStageUnlocks(acc);
+  const opts = upgradeOptions(acc, { stats: imported.lvl30_rare.stats }, 1, { peek: true });
+  const locked = opts.filter((o) => o.locked);
+  return { ok: next && next.stage === 9 && json(next.ids) === '[20]' && locked.length === 1 && locked[0].id === 20
+      && !upgradeOptions(acc, { stats: imported.lvl30_rare.stats }).some((o) => o.id === 20),
+    detail: `stage ${next && next.stage}: ${next && next.ids.map(upgradeName).join(', ')}` };
 });
 
 // ---- codes ----

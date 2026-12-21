@@ -15,7 +15,7 @@ import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { nextTarget } from '../src/target.js';
 import { plan } from '../src/planner.js';
-import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable } from '../src/idols.js';
+import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep } from '../src/follow.js';
 import { optimize, evenSplit } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
@@ -438,6 +438,9 @@ function buildCard(a, b) {
       h('select', { onchange: (e) => change(`${b.name}: priority ${GOALS[e.target.value].label}`,
         (d) => { d.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
       Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === b.goal }, g.label)))),
+    h('div', { class: 'checks' }, [['noPlan', 'Include in Plan'], ['noUpgrades', 'Show on Upgrades']].map(([k, l]) => h('label', { class: 'check' },
+      h('input', { type: 'checkbox', checked: !b[k], onchange: (e) => change(`${b.name}: ${l} ${e.target.checked ? 'on' : 'off'}`,
+        (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l))),
     b.reoptimize ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up since this split was optimized. Tap Optimize below to check it.'),
       h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.map((s) => STAT_LABELS[s] || s).join(', ')}`) : null,
@@ -468,6 +471,15 @@ function buildCard(a, b) {
 // Cards that fold away. Which ones are folded is kept on this device (not part of your data).
 const FOLD_KEY = 'archPlanner.folded';
 const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY)) || []; } catch { return []; } })());
+/** A section inside a card that folds the same way (remembered on this device). */
+function foldSub(id, cls, head, ...body) {
+  const el = h('details', { class: `fold-sub ${cls}`, open: !folded.has(id) }, h('summary', {}, head), ...body);
+  el.addEventListener('toggle', () => {
+    if (el.open) folded.delete(id); else folded.add(id);
+    try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch { /* not saved */ }
+  });
+  return el;
+}
 /** A card whose header row folds it: head is the header's contents, the rest is the body. */
 function foldCard(id, cls, head, ...body) {
   const el = h('details', { class: `card fold-card ${cls}`, open: !folded.has(id) },
@@ -560,7 +572,7 @@ async function runRank(key, a, builds) {
       rates[b.id] = await buildRates(pool, a, b, D().settings.rateSeeds);
       if (rank.running !== key) return;
       results[b.id] = await rankAll(pool, a, b, b.goal, {
-        maxSeeds: D().settings.maxSeeds,
+        maxSeeds: D().settings.maxSeeds, peek: true,
         onProgress: (phase, res) => {
           if (rank.running !== key) return;
           const done = res.filter((r) => r.status !== 'more').length;
@@ -592,9 +604,10 @@ function waitFor(c, a, rates) {
 }
 
 function gainText(r, metric) {
-  if (metric.type === 'reach') return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 2)} pts`;
-  if (r.relative) return `${r.gain >= 0 ? '+' : '−'}${fmt(Math.abs(r.gain) * 100, 2)}%`;
-  return `${r.gain >= 0 ? '+' : '−'}${sig(Math.abs(r.gain) * 1000, 3)} per 1,000 sec`;
+  const sg = r.gain < 0 ? '−' : '';
+  if (metric.type === 'reach') return `${sg}${fmt(Math.abs(r.gain) * 100, 2)} pts`;
+  if (r.relative) return `${sg}${fmt(Math.abs(r.gain) * 100, 2)}%`;
+  return `${sg}${sig(Math.abs(r.gain) * 1000, 3)} per 1,000 sec`;
 }
 function rangeText(r, metric) {
   if (metric.type === 'reach') return `±${fmt(r.half95 * 100, 2)}`;
@@ -629,7 +642,7 @@ function placed(row, b) {
 }
 
 const FX_LABEL = { xp: 'Exp', com: 'Common', rare: 'Rare', epic: 'Epic' };
-const pct2 = (v) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 2)}%`;
+const pct2 = (v) => `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 2)}%`;
 
 /** "+x% EXP · +y% Common · …" for a timeline step, coloured the same way. */
 function fxLine(fx, goal) {
@@ -659,19 +672,19 @@ function rankTable(b, rows, c, ctx) {
   const unit = isStat ? 1 : perUnit(rows);
   const cur = isStat ? 'point' : CURRENCY_LABELS[c];
   const goalWord = metric.type === 'reach' ? `Stage ${metric.floor}` : metric.label;
-  const best = rows.find((r) => r.clearGain);
+  const best = rows.find((r) => r.clearGain && !r.locked);
   const buy = stale ? null : isStat ? (res.unassigned > 0 ? best : null)
-    : rows.find((r) => r.clearGain && (a.holdings[c] || 0) >= r.cost.amount);
+    : rows.find((r) => r.clearGain && !r.locked && (a.holdings[c] || 0) >= r.cost.amount);
   const showAll = rank.all.has(`${b.id}:${c}`);
   const shown = showAll ? rows : rows.slice(0, 5);
   const tone = (v, clear) => `num ${!clear ? 'muted' : v > 0 ? 'good' : 'bad'}`;
-  const cell = (f) => (f ? h('td', { class: tone(f.gain, f.clear) }, abs ? absText(f.abs) : pctText(f.gain)) : h('td', { class: 'num muted' }, '–'));
+  const cell = (f) => (f ? h('td', { class: tone(f.gain, f.clear && !(abs && absTiny(f.abs))) }, abs ? absText(f.abs) : pctText(f.gain)) : h('td', { class: 'num muted' }, '–'));
   // Goal gained per `unit` of the currency: % of the rate, or the amount per 1,000 sec.
   const valueCell = (r) => {
     if (metric.type === 'reach') return h('td', { class: 'num' }, fmt(r.perCost * unit * 100, 2));
     const f = r.fx && r.fx[goalKey];
     const clear = r.clearGain || r.clearLoss;
-    if (abs && f) { const v = f.abs / r.cost.amount * unit; return h('td', { class: tone(v, clear) }, absText(v)); }
+    if (abs && f) { const v = f.abs / r.cost.amount * unit; return h('td', { class: tone(v, clear && !absTiny(v)) }, absText(v)); }
     return h('td', { class: tone(r.perCost, clear) }, pctText(r.perCost * unit));
   };
 
@@ -688,39 +701,32 @@ function rankTable(b, rows, c, ctx) {
     isStat ? null : h('th', { class: 'num goal value' }, `${metric.type === 'reach' ? 'Stage' : goalWord}/${fmt(unit)}`));
 
   const body = shown.map((r) => h('tr', {
-    class: 'tap' + rowCls(r),
+    class: 'tap' + rowCls(r) + (r.locked ? ' locked' : ''),
     onclick: () => rankDetail(r, b, ctx, { unit, cur, best }),
   },
   h('td', { class: 'rt-name' }, isStat ? STAT_LABELS[r.stat] : nameEl(r.id),
-    h('span', { class: 'muted' }, ` ${r.from}→${r.to}`)),
+    h('span', { class: 'muted' }, ` ${r.from}→${r.to}`),
+    r.locked ? h('span', { class: 'chip chip-muted' }, `Stage ${r.locked}`) : null),
   isStat ? null : costCell(r),
   fxKeys.map((k) => cell(r.fx && r.fx[k])),
   metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : 'muted'}` }, fmt(r.gain * 100, 2)) : null,
   isStat ? null : valueCell(r)));
 
-  const what = abs ? 'Change in each rate, per 1,000 sec' : '% change in each rate';
-  const legend = isStat
-    ? [best && buy ? h('span', { class: 'key both' }, 'best, place now') : best ? h('span', { class: 'key best' }, 'best point') : null]
-    : [best && best === buy ? h('span', { class: 'key both' }, 'best value, affordable now') : null,
-      best && best !== buy ? h('span', { class: 'key best' }, 'best value') : null,
-      buy && best !== buy ? h('span', { class: 'key buy' }, 'best you can afford now') : null];
-  return h('div', { class: 'rt' },
-    h('h3', {}, b.name),
-    h('p', { class: 'muted tiny' }, isStat ? `${what}. Best ${goalWord} first.`
-      : `${what}. Sorted by the last column: ${goalWord}${metric.type === 'reach' ? ' (pts)' : abs ? ' per 1,000 sec' : ' %'} gained per ${fmt(unit)} ${cur} spent.`),
+  return foldSub(`rank-${c}-${b.id}`, 'rt', [h('h3', {}, b.name), h('span', { class: 'muted tiny' }, GOALS[b.goal].label)],
     h('div', { class: 'table-wrap' }, h('table', { class: 'rank-table' }, h('thead', {}, head), h('tbody', {}, body))),
-    h('div', { class: 'rt-foot tiny muted' }, ...legend, h('span', {}, 'Tap a row to buy or see more.'),
-      rows.length > 5 ? h('button', { class: 'link tiny', onclick: () => {
-        const k = `${b.id}:${c}`; rank.all.has(k) ? rank.all.delete(k) : rank.all.add(k); render();
-      } }, showAll ? 'Top 5' : `All ${rows.length}`) : null));
+    rows.length > 5 ? h('div', { class: 'rt-foot tiny muted' }, h('button', { class: 'link tiny', onclick: () => {
+      const k = `${b.id}:${c}`; rank.all.has(k) ? rank.all.delete(k) : rank.all.add(k); render();
+    } }, showAll ? 'Top 5' : `All ${rows.length}`)) : null);
 }
-const pctText = (v) => (Math.abs(v) < 0.00005 ? '0' : `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 2)}`);
-/** A per-second change shown per 1,000 sec: 2 places (3 below 0.01), 0 below 0.0005. */
+const pctText = (v) => (Math.abs(v) < 0.00005 ? '0' : `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 2)}`);
+/** A per-second change shown per 1,000 sec, to 2 places; under 0.01 shows as <0.01. */
+const TINY = 0.005;
 const absText = (perSec) => {
   const v = perSec * 1000, x = Math.abs(v);
-  if (x < 0.0005) return '0';
-  return `${v >= 0 ? '+' : '−'}${fmt(x, x >= 0.01 ? 2 : 3)}`;
+  if (x < TINY) return '<0.01';
+  return `${v < 0 ? '−' : ''}${fmt(x, 2)}`;
 };
+const absTiny = (perSec) => Math.abs(perSec * 1000) < TINY;
 
 /** One option in full: cost, when, every rate with its range, +2/+3, and the Bought buttons. */
 async function rankDetail(r, b, ctx, { unit, cur, best }) {
@@ -744,13 +750,14 @@ async function rankDetail(r, b, ctx, { unit, cur, best }) {
     isStat ? null : h('p', { class: 'small' }, `${metric.label} per ${fmt(unit)} ${cur}: `,
       h('strong', {}, metric.type === 'reach' ? `${fmt(r.perCost * unit * 100, 2)} pts` : pct2(r.perCost * unit)),
       r === best ? ' (best value for this build)' : ''),
+    r.locked ? h('p', { class: 'warn small' }, `Locked until max stage ${r.locked}. Shown so you can see what pushing there would open.`) : null,
     r.status === 'stopped' ? h('p', { class: 'muted small' }, 'Negligible: too small to matter next to the best option.')
       : r.status === 'unclear' ? h('p', { class: 'muted small' }, `Unclear: can’t be told apart from no change for ${metric.label} within the run limit.`) : null,
     look.map((x) => h('p', { class: 'small' }, `+${x.levels} levels (to ${x.to}) is better value: ${gainText(x, metric)} ${metric.label} for ${cost(x.cost)}.`)));
   const buttons = [{ label: 'Close', value: '' },
     ...look.map((x) => ({ label: `Bought +${x.levels}`, value: `+${x.levels}` })),
     isStat ? (res.unassigned > 0 ? { label: 'Placed', value: 'place', primary: true } : null)
-      : { label: 'Bought', value: 'buy', primary: true }].filter(Boolean);
+      : r.locked ? null : { label: 'Bought', value: 'buy', primary: true }].filter(Boolean);
   const title = isStat ? `+1 ${STAT_LABELS[r.stat]} on ${b.name}` : `${upgradeLabel(r.id)} ${r.from}→${r.to} on ${b.name}`;
   const v = await dialog(title, body, buttons);
   if (v === 'buy') bought(r);
@@ -759,8 +766,9 @@ async function rankDetail(r, b, ctx, { unit, cur, best }) {
 }
 
 function rankTab() {
-  const d = D(), a = d.account, builds = d.builds;
-  if (!builds.length) return [h('section', { class: 'card' }, h('h2', {}, 'No builds yet'), h('p', { class: 'muted' }, 'Add or import a build first.'))];
+  const d = D(), a = d.account, builds = d.builds.filter((b) => !b.noUpgrades);
+  if (!d.builds.length) return [h('section', { class: 'card' }, h('h2', {}, 'No builds yet'), h('p', { class: 'muted' }, 'Add or import a build first.'))];
+  if (!builds.length) return [h('section', { class: 'card' }, h('h2', {}, 'No builds shown'), h('p', { class: 'muted' }, 'Tick “Show on Upgrades” on a build card (Builds tab).'))];
   const key = rankKey(a, builds);
   if (rank.key !== key && rank.running !== key) runRank(key, a, builds);
   const results = rank.results;
@@ -774,6 +782,11 @@ function rankTab() {
       [['pct', '% gain'], ['abs', 'Amount gained']].map(([m, l]) => h('button', {
         type: 'button', class: rank.mode === m ? 'on' : '', 'aria-pressed': rank.mode === m ? 'true' : 'false',
         onclick: () => { rank.mode = m; render(); } }, l))),
+    h('p', { class: 'muted tiny' }, rank.mode === 'abs' ? 'Change in each rate per 1,000 sec.' : '% change in each rate.',
+      ' Rows are sorted by the last column: the priority gained per unit spent. Tap a row to buy or see more.'),
+    h('div', { class: 'rt-foot tiny muted' }, h('span', { class: 'key best' }, 'best value'),
+      h('span', { class: 'key buy' }, 'best you can afford now'), h('span', { class: 'key both' }, 'best value, affordable now'),
+      h('span', {}, h('span', { class: 'chip chip-muted' }, 'Stage N'), ' unlocks at that max stage')),
     h('p', { class: 'muted tiny', id: 'rank-status' },
       rank.error ? `Simulation failed: ${rank.error}` : stale ? (rank.progress || 'Simulating…')
         : 'Up to date · each option compared on the same runs as your build'));
@@ -810,8 +823,11 @@ function rankTab() {
 const planState = { key: null, result: null, running: null, progress: '', frac: 0, error: null, chosen: null };
 const PLAN_SEEDS = 10000;
 
-const planKey = (a, d) => [d.builds.map((b) => `${b.id}:${b.goal}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
-  a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
+/** The rates the Plan values options on (at least one), and the builds it plans. */
+const planKeys = (d) => { const k = PLAN_KEYS.filter((x) => (d.settings.planKeys || PLAN_KEYS).includes(x)); return k.length ? k : ['xp']; };
+const planBuilds = (d) => { const bs = d.builds.filter((b) => !b.noPlan); return bs.length ? bs : d.builds.slice(0, 1); };
+const planKey = (a, d) => [planBuilds(d).map((b) => `${b.id}:${b.goal}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
+  planKeys(d).join('+'), a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
   a.current_max_floor].join('|');
 
 async function runPaths(key, a, d) {
@@ -826,8 +842,8 @@ async function runPaths(key, a, d) {
   };
   const t0 = performance.now();
   try {
-    const result = await nextTarget(getPool(), a, d.builds, {
-      bank: a.banked_seconds, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS, onProgress });
+    const result = await nextTarget(getPool(), a, planBuilds(d), {
+      bank: a.banked_seconds, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS, onProgress, keys: planKeys(d) });
     if (planState.running !== key) return;
     result.ms = performance.now() - t0;
     Object.assign(planState, { key, result, running: null, progress: '', chosen: null });
@@ -875,8 +891,9 @@ function stepRow(s, a, b) {
       : h('button', { class: 'secondary small-btn', disabled: !ready, onclick: () => bought(s) }, 'Bought'));
 }
 
-const pctSigned = (v) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v) * 100, 1)}%`;
+const pctSigned = (v) => `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 1)}%`;
 const RATE_NAME = { xp: 'Exp gain', rare: 'Rare Fragment gain', epic: 'Epic Fragment gain' };
+const KEY_LABEL = { xp: 'Exp Gain', rare: 'Rare Fragments', epic: 'Epic Fragments' };
 const PLAN_KEYS = ['xp', 'rare', 'epic'];
 
 /** What an option gets you, in words: the level (or part of it) and how many upgrades of each kind. */
@@ -915,7 +932,7 @@ function targetOf(o, res, decide) {
 
 /** The reason in a few lines: time to the level, what each build does, and the verdict. */
 function reason(res, decide) {
-  const others = PLAN_KEYS.filter((k) => k !== decide);
+  const others = res.keys.filter((k) => k !== decide);
   const byD = res.options.slice().sort((x, y) => y.value[decide] - x.value[decide]);
   const win = byD[0], next = byD[1];
   const out = [];
@@ -986,6 +1003,85 @@ function idolBlurb(res, win) {
     h('p', { class: 'muted tiny' }, 'Expected counts: each craft is a random pick from that type’s pool. Includes the fragments you hold now. Skipping the upgrades uses the plan’s earnings, so it’s a bit high.'));
 }
 
+/**
+ * Seconds until an option has the fragments for the idol goals (`q`: 'avg' or 'p90'), two ways:
+ * skip: buy nothing and save at today's rates; follow: take the plan's upgrades for the stretch,
+ * then save at the rates it ends with. Infinity if a needed fragment isn't earned at all.
+ */
+function goalTimes(o, goals, a, q) {
+  const p = o.plan;
+  let skip = 0, follow = 0;
+  for (const g of goals) {
+    const need = g[q], t = g.type;
+    if (!(need > 0)) continue;
+    const r0 = p.start.frag[t] || 0, r1 = p.end.rates.frag[t] || 0;
+    const left0 = need - (a.holdings[t] || 0);
+    skip = Math.max(skip, left0 <= 0 ? 0 : r0 > 0 ? left0 / r0 : Infinity);
+    const left1 = need - (p.end.holdings[t] || 0);
+    let tf;
+    if (left1 <= 0) {   // reached within the stretch: the first step that has it (or the end)
+      const st = p.steps.find((x) => x.after && (x.after.holdings[t] || 0) >= need);
+      tf = left0 <= 0 ? 0 : st ? st.t : p.end.t;
+    } else tf = r1 > 0 ? p.end.t + left1 / r1 : Infinity;
+    follow = Math.max(follow, tf);
+  }
+  return { skip, follow };
+}
+
+/** The idol goal on the Plan tab: fragments needed, and the quickest way to them on each build. */
+function idolGoalCard(res, a, cls) {
+  const goals = idolGoals(a);
+  if (!goals.length) return null;
+  const real = !(a.banked_seconds > 0);
+  const t = (x) => (!Number.isFinite(x) ? 'never at these rates' : x < 0.5 ? 'now' : secs(x));
+  const needs = goals.map((g) => {
+    const label = CURRENCY_LABELS[g.type], have = a.holdings[g.type] || 0;
+    const wanted = shownIdols(a, g.type).filter((i) => ((a.idol_goals || {})[i.id] | 0) > idolCount(a, i))
+      .map((i) => `${i.name} ${idolCount(a, i)}→${Math.min(i.cap, a.idol_goals[i.id])}`);
+    return h('li', {}, h('strong', {}, `${label}: `), wanted.join(', '),
+      g.avg > 0 ? ` · about ${fmt(g.avg, 1)} ${label} (90%: ${fmt(g.p90, 1)}), ${fmt(g.crafts)} crafts · you have ${fmt(have, 2)}` : '',
+      g.blocked.map((b) => h('span', { class: 'warn-text' }, ` · ${b.name}: ${b.why} first`)),
+      g.avg > 0 ? h('div', { class: 'muted tiny' }, `Craft as you go: the next ${label} craft costs ${fmt(craftCost(craftedFrom(typeCost(a, g.type))), 2)}.`) : null);
+  });
+  const any = goals.some((g) => g.avg > 0);
+  if (!res || !any) {
+    return h('section', { class: 'card' }, h('h2', {}, 'Idol goal'), h('ul', { class: 'small' }, needs),
+      any ? h('p', { class: 'muted small' }, 'Plan to see how long it takes on each build.') : null);
+  }
+  const rows = res.options.map((o) => ({ o, avg: goalTimes(o, goals, a, 'avg'), p90: goalTimes(o, goals, a, 'p90') }));
+  const best = rows.map((r) => ({ r, how: r.avg.follow <= r.avg.skip ? 'follow' : 'skip', at: Math.min(r.avg.follow, r.avg.skip) }))
+    .sort((x, y) => x.at - y.at)[0];
+  const allNow = best.at < 0.5;
+  const other = best.how === 'follow' ? best.r.avg.skip : best.r.avg.follow;
+  const close = Number.isFinite(best.at) && other - best.at < 0.05 * best.at;
+  const verdict = allNow ? 'You have enough on average: craft now.'
+    : !Number.isFinite(best.at) ? 'None of your builds earns every fragment this needs.'
+      : close ? [h('strong', {}, best.r.o.build.name), `: about ${t(best.at)} either way (with or without the plan’s upgrades), so follow the plan.`]
+      : best.how === 'follow'
+        ? [h('strong', {}, best.r.o.build.name), `: following the plan’s upgrades gets there soonest (about ${t(best.at)}), so the upgrades pay for themselves first.`]
+        : [h('strong', {}, best.r.o.build.name), `: skipping the plan’s upgrades in ${goals.filter((g) => g.avg > 0).map((g) => CURRENCY_LABELS[g.type]).join(' and ')} gets there soonest (about ${t(best.at)} vs ${t(best.r.avg.follow)} with them). Save those fragments for crafting.`];
+  return h('section', { class: cls }, h('h2', {}, 'Idol goal'), h('ul', { class: 'small' }, needs),
+    h('p', { class: 'target-how' }, verdict),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'cmp-table goal-table' },
+      h('thead', {}, h('tr', {}, h('th', {}, `${real ? 'Real-time' : 'Banked'} sec to the goal`), res.options.map((o) => h('th', { class: 'num' }, o.build.name)))),
+      h('tbody', {},
+        h('tr', {}, h('td', {}, 'Skip the upgrades'), rows.map((r) => h('td', { class: 'num' }, t(r.avg.skip), h('div', { class: 'muted tiny' }, `90%: ${t(r.p90.skip)}`)))),
+        h('tr', {}, h('td', {}, 'Follow the plan’s upgrades'), rows.map((r) => h('td', { class: 'num' }, t(r.avg.follow), h('div', { class: 'muted tiny' }, `90%: ${t(r.p90.follow)}`))))))),
+    Number.isFinite(best.at) && best.at > 3 * res.horizon ? h('p', { class: 'small' }, `The goal is about ${fmt(best.at / res.horizon)}× this stretch. Only this stretch’s upgrades are counted, so over that long, more income upgrades will likely pay for themselves too. Keep following the plan and re-check as you go.`) : null,
+    h('p', { class: 'muted tiny' }, 'Average fragments, with the 90% case under each time (crafts are random picks from the pool). Idol Tokens aren’t counted. Following the plan means its upgrades for this stretch, then saving at the rates it ends with.'));
+}
+
+/** A warning when an upgrade the next max stage unlocks would beat what the build can buy now. */
+function lockedNote(o) {
+  const peek = (o.plan.peek || []);
+  if (!peek.length) return null;
+  const stage = peek[0].locked;
+  return h('div', { class: 'warn small' },
+    h('p', {}, h('strong', {}, `Locked by max stage: the best ${peek.map((r) => CURRENCY_LABELS[r.cost.currency]).join(' and ')} upgrade unlocks at stage ${stage}`)),
+    h('ul', {}, peek.map((r) => h('li', {}, nameEl(r.id), ` ${r.from}→${r.to} for ${cost(r.cost)}: `, r.fx ? fxLine(r.fx, o.build.goal) : gainText(r, goalMetric(o.build.goal, D().account))))),
+    h('p', { class: 'tiny' }, `It’s better value for ${o.build.name} than anything that currency can buy now, so pushing to stage ${stage} is worth considering. The plan leaves it out.`));
+}
+
 /** Options side by side: one column per build. */
 function compareTable(res, decide, chosen) {
   const opts = res.options;
@@ -1017,9 +1113,8 @@ function compareTable(res, decide, chosen) {
     h('tbody', {},
       sec(`After ${secs(res.horizon)}`),
       row(`Level ${res.level}`, (o) => (o.leveled ? '✓ reached' : `${fmt(o.levelPart * 100)}%`)),
-      row('Exp gain', (o) => h('span', { class: tone('xp', o) }, pctSigned(o.value.xp))),
-      row('Rare Fragment gain', (o) => h('span', { class: tone('rare', o) }, pctSigned(o.value.rare))),
-      row('Epic Fragment gain', (o) => (o.detail.epic && o.detail.epic.none ? h('span', { class: 'muted' }, '–') : h('span', { class: tone('epic', o) }, pctSigned(o.value.epic)))),
+      res.keys.map((k) => row(RATE_NAME[k], (o) => (o.detail[k] && o.detail[k].none ? h('span', { class: 'muted' }, '–')
+        : h('span', { class: tone(k, o) }, pctSigned(o.value[k]))))),
       ids.length ? sec('Upgrades') : null,
       ids.map((id) => row(nameEl(id), (o) => span(o, id))),
       anyPoints ? row('Stat points', points) : null,
@@ -1037,7 +1132,15 @@ function planTab() {
   const res = planState.result;
   const fresh = res && planState.key === key;
   const busy = planState.running === key;
-  const decide = PLAN_KEYS.includes(d.settings.planDecide) ? d.settings.planDecide : 'xp';
+  const keys = planKeys(d);
+  // Decide by one of the rates the last plan measured (changing it needs no re-run).
+  const decide = res && (res.keys.includes(d.settings.planDecide) ? d.settings.planDecide : res.keys[0]);
+  const setKey = (k, on) => change('Plan priorities', (dd) => {
+    const cur = planKeys(dd);
+    dd.settings.planKeys = PLAN_KEYS.filter((x) => (x === k ? on : cur.includes(x)));
+    if (!dd.settings.planKeys.length) dd.settings.planKeys = [k];
+  }, { quiet: true });
+  const included = planBuilds(d);
 
   const inputs = h('section', { class: 'card' },
     h('h2', {}, 'This bank'),
@@ -1047,9 +1150,16 @@ function planTab() {
         { decimals: true, help: `of ${fmt(expToNext(a.arch_level))} for level ${a.arch_level + 1}` })),
     h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
-    h('label', { class: 'field' }, h('span', {}, 'Decide by'),
-      h('select', { onchange: (e) => change('Planner setting', (dd) => { dd.settings.planDecide = e.target.value; }, { quiet: true }) },
-        [['xp', 'Exp Gain'], ['rare', 'Rare Fragments'], ['epic', 'Epic Fragments']].map(([v, l]) => h('option', { value: v, selected: v === decide }, l)))));
+    h('div', { class: 'field' }, h('span', {}, 'Priorities to measure'),
+      h('div', { class: 'checks' }, PLAN_KEYS.map((k) => h('label', { class: 'check' },
+        h('input', { type: 'checkbox', checked: keys.includes(k), disabled: keys.length === 1 && keys.includes(k),
+          onchange: (e) => setKey(k, e.target.checked) }), KEY_LABEL[k])))),
+    d.builds.length > 1 ? h('div', { class: 'field' }, h('span', {}, 'Builds to plan'),
+      h('div', { class: 'checks' }, d.builds.map((b) => h('label', { class: 'check' },
+        h('input', { type: 'checkbox', checked: !b.noPlan, disabled: included.length === 1 && included[0] === b,
+          onchange: (e) => change(`${b.name}: ${e.target.checked ? 'in' : 'left out of'} the Plan`, (dd) => {
+            dd.builds.find((x) => x.id === b.id).noPlan = !e.target.checked; }, { quiet: true }) }), b.name)))) : null,
+    h('p', { class: 'muted tiny' }, 'Each build is simulated for the whole stretch, so leaving a build out saves the most time. Each priority adds a measurement per build.'));
 
   if (d.follow) return followView(d, a);
   const stale = d.builds.filter((b) => b.reoptimize);
@@ -1061,21 +1171,26 @@ function planTab() {
         : fresh ? h('p', { class: 'fresh small' }, `Plan is up to date (took ${fmt(res.ms / 1000, 1)} sec).`)
           : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Plan is out of date.' : 'Plan the next target.'),
             h('button', { class: 'small-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update plan' : 'Plan')));
-  if (!res) return out;
+  if (!res) { out.push(idolGoalCard(null, a)); return out; }
 
   const cls = 'card' + (fresh ? '' : ' stale');
+  out.push(idolGoalCard(res, a, cls));
   const winner = res.options.find((o) => o.build.id === res.best[decide]);
   const chosen = res.options.find((o) => o.build.id === planState.chosen) || winner;
   const tg = targetOf(winner, res, decide);
   const headline = tg ? `Next target: ${tg.title}` : `Next target: farm on ${winner.build.name}`;
   const how = !tg ? null : tg.kind === 'level' ? `Run ${winner.build.name}: about ${secs(tg.at)}.`
     : `Farm on ${winner.build.name} and buy it by about ${secs(tg.at)}${tg.others > 0 ? `, plus ${tg.others} other upgrade${tg.others > 1 ? 's' : ''} along the way` : ''}.`;
-  out.push(h('section', { class: cls }, h('h2', {}, headline), how ? h('p', { class: 'target-how' }, how) : null,
+  const decideBox = res.keys.length > 1 ? h('label', { class: 'field decide' }, h('span', {}, 'Decide by'),
+    h('select', { onchange: (e) => change('Plan decides by', (dd) => { dd.settings.planDecide = e.target.value; }, { quiet: true }) },
+      res.keys.map((k) => h('option', { value: k, selected: k === decide }, KEY_LABEL[k])))) : null;
+  out.push(h('section', { class: cls }, decideBox, h('h2', {}, headline), how ? h('p', { class: 'target-how' }, how) : null,
+    lockedNote(winner),
     reason(res, decide),
     compareTable(res, decide, chosen),
     details('target-help', 'How this is worked out',
       h('p', { class: 'small' }, `The stretch is the time to level ${res.level} on whichever build gets there first, or your bank if that ends sooner. Each build runs that stretch, buying the best clear upgrade per currency as it becomes affordable (for that build’s goal).`),
-      h('p', { class: 'small' }, `Then it measures where each one leaves you: your Exp rate on ${res.valuers.xp.name}, your Rare rate on ${res.valuers.rare.name} and your Epic rate on ${res.valuers.epic.name}, against now. (Each rate is measured on your build with that priority.) A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
+      h('p', { class: 'small' }, `Then it measures where each one leaves you: ${res.keys.map((k) => `your ${RATE_NAME[k].replace(' gain', '')} rate on ${res.valuers[k].name}`).join(', ')}, against now. (Each rate is measured on your build with that priority.) A build that doesn’t reach the level gets that fraction of the next stat point’s gain. Unspent fragments aren’t counted, so they’re listed.`),
       h('p', { class: 'small' }, 'Re-run it at every check-in: stat points get less valuable as you level, and caps and breakpoints change the answer.'))));
 
   // Timeline for the chosen option.
@@ -1694,6 +1809,31 @@ function fold(id, summary, startOpen, ...kids) {
   return el;
 }
 
+/** A goal box for one idol: how many you want (blank for no goal). */
+function goalField(a, i) {
+  const g = (a.idol_goals || {})[i.id];
+  return h('label', { class: 'field' }, h('span', {}, 'Goal'),
+    h('input', { type: 'number', inputmode: 'numeric', min: 0, max: i.cap, value: g || '', placeholder: 'none',
+      onchange: (e) => {
+        const v = parseInt(e.target.value, 10);
+        setAcc(`${i.name} goal`, (x) => {
+          const goals = { ...(x.idol_goals || {}) };
+          if (Number.isFinite(v) && v > 0) goals[i.id] = Math.min(i.cap, v); else delete goals[i.id];
+          x.idol_goals = goals;
+        });
+      } }));
+}
+
+/** "Goal: about 251 Rare (90% of the time ≤ 398), 33 crafts" for a type with goals. */
+function goalLine(a, type) {
+  const g = goalCost(a, type, a.idol_goals || {});
+  if (!g) return null;
+  const label = CURRENCY_LABELS[type];
+  return h('p', { class: 'small goal-line' }, h('strong', {}, 'Goal: '),
+    g.avg > 0 ? `about ${fmt(g.avg, 1)} ${label} on average (90% of the time ${fmt(g.p90, 1)} or less), ${fmt(g.crafts)} crafts.` : '',
+    g.blocked.map((b) => h('span', { class: 'warn-text' }, ` ${b.name}: ${b.why} first (crafting can’t do that).`)));
+}
+
 /** Idols you own per type, the next craft cost from the game, and what's unlocked. */
 function idolsCard(a) {
   const groups = IDOL_TYPES.map((type) => {
@@ -1705,6 +1845,10 @@ function idolsCard(a) {
     const pool = list.filter((i) => idolState(a, i).open);
     const nextLock = list.map((i) => ({ i, s: idolState(a, i) })).find((x) => !x.s.open && !x.s.maxed);
     const label = CURRENCY_LABELS[type];
+    // Only idols you can get now (or already have): locked ones would just be a wall of zeros.
+    const open = list.filter((i) => { const st = idolState(a, i); return st.open || st.maxed || idolCount(a, i) > 0; });
+    const hidden = list.length - open.length;
+    const entered = (a.idol_costs || {})[type] > 0;
     const summary = `${label}: ${total} owned · next craft ${fmt(cost, cost < 10 ? 2 : 1)}${nextLock ? ` · ${nextLock.i.name} ${nextLock.s.why.replace(' to unlock', '')}` : ''}`;
     return fold(`idols-${type}`, summary, total > 0,
       h('div', { class: 'grid2' },
@@ -1714,14 +1858,20 @@ function idolsCard(a) {
         h('div', { class: 'field' }, h('span', {}, 'Crafting pool'),
           h('span', { class: 'small' }, pool.length ? pool.map((i) => i.name).join(', ') : 'Nothing (all locked or maxed)'),
           h('span', { class: 'muted tiny' }, pool.length > 1 ? ` · each craft is 1 in ${pool.length}` : ''))),
-      h('div', { class: 'grid2 idol-grid' }, list.map((i) => {
+      h('p', { class: 'small' }, `${fmt(n)} crafted · ${fmt(Math.max(0, total - n))} from Idol Tokens`,
+        entered ? null : h('span', { class: 'muted' }, ' (no craft cost entered, so none crafted)')),
+      goalLine(a, type),
+      h('div', { class: 'grid2 idol-grid' }, open.map((i) => {
         const s = idolState(a, i);
-        return numberField(`${i.name} (max ${fmt(i.cap)})`, idolCount(a, i), (v) => setAcc(`${i.name} idols`, (x) => {
+        return [numberField(`${i.name} (max ${fmt(i.cap)})`, idolCount(a, i), (v) => setAcc(`${i.name} idols`, (x) => {
           const val = Math.min(i.cap, Math.max(0, v));
           if (i.ext != null) x.external_levels = { ...x.external_levels, [i.ext]: val };
           else x.idols = { ...(x.idols || {}), [i.id]: val };
-        }), { help: s.why });
-      })));
+        }), { help: s.why }), goalField(a, i)];
+      })),
+      hidden ? fold(`idols-locked-${type}`, `${hidden} more locked${nextLock ? `. Next: ${nextLock.i.name} (${nextLock.s.why.replace(' to unlock', '')})` : ''}`, false,
+        h('div', { class: 'grid2 idol-grid' }, list.filter((i) => !open.includes(i)).map((i) => [
+          h('div', { class: 'field' }, h('span', {}, i.name), h('span', { class: 'muted tiny' }, idolState(a, i).why)), goalField(a, i)]))) : null);
   }).filter(Boolean);
   return h('section', { class: 'card' }, h('h2', {}, 'Idols'),
     h('p', { class: 'muted small' }, 'How many of each idol you own (crafted or from tokens), and the next craft cost per type as the game shows it. The cost tells the planner how many you’ve crafted.'),

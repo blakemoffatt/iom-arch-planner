@@ -117,6 +117,25 @@ export function upgradeLock(id, a) {
   return null;
 }
 
+/**
+ * The upgrades the next max stage unlocks: { stage, ids } for the lowest stage above yours that
+ * opens anything (ascension locks still apply), or null if none is left.
+ */
+export function nextStageUnlocks(a) {
+  const mine = a.current_max_floor | 0;
+  let stage = Infinity;
+  const ids = [];
+  for (const [k, need] of Object.entries(UPGRADE_LEVEL_REQS)) {
+    const id = Number(k);
+    if (need <= mine) continue;
+    if ((!a.asc1_unlocked && ASC1_LOCKED_UPGS.includes(id)) || (!a.asc2_unlocked && ASC2_LOCKED_UPGS.includes(id))) continue;
+    if (!calculateUpgradeCost(id, 1, ascTier(a))) continue;
+    if (need < stage) { stage = need; ids.length = 0; }
+    if (need === stage) ids.push(id);
+  }
+  return ids.length ? { stage, ids } : null;
+}
+
 /** All upgrade ids with cost data, in id order. */
 export const UPGRADE_IDS = Object.keys(UPGRADE_COST_DATA).map(Number).sort((x, y) => x - y);
 

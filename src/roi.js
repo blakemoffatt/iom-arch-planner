@@ -4,7 +4,7 @@ import { compare, DEFAULTS, BLOCK } from './sim.js';
 import { Z99, COL } from './stats.js';
 import { engineState, unassigned } from './account.js';
 import {
-  STATS, UPGRADE_IDS, upgradeLock, upgradeCap, calculateUpgradeCost, ascTier, statCaps, upgradeName,
+  STATS, UPGRADE_IDS, upgradeLock, upgradeCap, calculateUpgradeCost, ascTier, statCaps, upgradeName, nextStageUnlocks,
 } from './gamedata.js';
 
 /** Every rate a row also reports (relative change on the same runs). */
@@ -34,11 +34,17 @@ export function costRange(id, from, to, account) {
   return currency ? { currency, amount: Math.round(amount * 100) / 100 } : null;
 }
 
-/** +`levels` of every open upgrade that has room. */
-export function upgradeOptions(account, build, levels = 1) {
+/**
+ * +`levels` of every open upgrade that has room. With `peek`, also +1 of the upgrades the next
+ * max stage unlocks, flagged `locked: stage` (the engine doesn't gate upgrades by stage, so they
+ * simulate normally; they're never bought).
+ */
+export function upgradeOptions(account, build, levels = 1, { peek = false } = {}) {
   const out = [];
+  const next = peek && levels === 1 ? nextStageUnlocks(account) : null;
   for (const id of UPGRADE_IDS) {
-    if (upgradeLock(id, account)) continue;
+    const locked = next && next.ids.includes(id) ? next.stage : null;
+    if (!locked && upgradeLock(id, account)) continue;
     const from = account.upgrade_levels[id] | 0;
     const to = from + levels;
     if (to > upgradeCap(id, account)) continue;
@@ -46,7 +52,7 @@ export function upgradeOptions(account, build, levels = 1) {
     if (!cost) continue;
     const acc = { ...account, upgrade_levels: { ...account.upgrade_levels, [id]: to } };
     out.push({ key: `u${id}+${levels}`, kind: 'upgrade', id, from, to, levels, name: upgradeName(id),
-      cost, state: engineState(acc, build.stats) });
+      cost, state: engineState(acc, build.stats), ...(locked ? { locked } : {}) });
   }
   return out;
 }
@@ -80,7 +86,7 @@ function makeDecide(meta, metric) {
     const d = describe(r, metric);
     let best = 0;
     for (const o of all) {
-      if (o.diff == null || meta.get(o.key).cost.currency !== m.cost.currency) continue;
+      if (o.diff == null || meta.get(o.key).cost.currency !== m.cost.currency || meta.get(o.key).locked) continue;
       if (Math.abs(o.diff) <= Z99 * o.se || o.diff <= 0) continue;
       best = Math.max(best, describe(o, metric).gain / meta.get(o.key).cost.amount);
     }
@@ -104,12 +110,12 @@ function seedCap(pool, nOptions, maxSeeds) {
  */
 export async function rank(pool, account, build, goal, {
   minSeeds = DEFAULTS.minSeeds, maxSeeds = DEFAULTS.maxSeeds, onProgress = null,
-  upgrades = true, stats = true, lookahead = true, currency = null,
+  upgrades = true, stats = true, lookahead = true, currency = null, peek = false,
 } = {}) {
   // currency: only rank upgrades paid in this currency (the planner re-ranks just what it spent).
   const metric = goalMetric(goal, account);
   const base = engineState(account, build.stats);
-  const opts = [...(upgrades ? upgradeOptions(account, build, 1).filter((o) => !currency || o.cost.currency === currency) : []),
+  const opts = [...(upgrades ? upgradeOptions(account, build, 1, { peek }).filter((o) => !currency || o.cost.currency === currency) : []),
     ...(stats ? statOptions(account, build) : [])];
   if (!opts.length) return { metric, rows: [], seedCap: maxSeeds, unassigned: unassigned(account, build) };
   const meta = new Map(opts.map((o) => [o.key, o]));
@@ -123,7 +129,7 @@ export async function rank(pool, account, build, goal, {
   // Lookahead: +2 and +3 where +1 isn't a clear gain (breakpoint upgrades like Flat Damage).
   const ahead = [];
   for (const row of lookahead ? rows : []) {
-    if (row.kind !== 'upgrade' || row.clearGain) continue;
+    if (row.kind !== 'upgrade' || row.clearGain || row.locked) continue;
     for (const lv of [2, 3]) {
       const o = upgradeOptions(account, build, lv).find((x) => x.id === row.id);
       if (o) ahead.push(o);
