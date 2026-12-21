@@ -1173,7 +1173,7 @@ function followView(d, a) {
           ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(f.end.holdings[k], 2)}`).join(' · '))), h('span')),
     h('div', { class: 'row wrap' },
       h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in (no purchase)'),
-      f.next >= n ? h('button', { class: 'small-btn', onclick: () => stopFollowing(true) }, 'Plan the next target') : null),
+      f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & plan the next target') : null),
     details('follow-help', 'How Active mode works',
       h('p', { class: 'small' }, 'When you buy the next upgrade in game, tap Buy & check in. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
       h('p', { class: 'small' }, 'After each check-in the plan is re-checked from your numbers in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
@@ -1196,16 +1196,18 @@ function followPlaced(i) {
 /** Buy & check in (step i), or a check-in between steps (i = null). */
 function followCheckIn(i) {
   const d = D(), a = d.account, f = d.follow;
-  const s = i == null ? null : f.steps[i];
-  const done = s ? i + 1 : f.next;
+  const end = i === 'end';   // the end of the stretch: final numbers, then plan the next target
+  const s = i == null || end ? null : f.steps[i];
+  const at = s || end;
+  const done = s ? i + 1 : end ? f.steps.length + 1 : f.next;
   const P = points(f);
   const spent = P[done].spent;
   // No bank: seconds played comes from the clock since the last check-in.
   const played = f.real ? Math.round((f.used || 0) + Math.max(0, Date.now() - Date.parse(f.checked)) / 1000) : null;
-  const pre = f.real ? shown(f, s ? (played > expectedAt(f, done).t ? expectedAt(f, done, played) : expectedAt(f, done)) : expectedAt(f, f.next, played))
-    : s ? shown(f, expectedAt(f, done))
+  const pre = f.real ? shown(f, at ? (played > expectedAt(f, done).t ? expectedAt(f, done, played) : expectedAt(f, done)) : expectedAt(f, f.next, played))
+    : at ? shown(f, expectedAt(f, done))
       : { bank: a.banked_seconds || 0, level: a.arch_level, exp: a.current_exp || 0, holdings: { com: a.holdings.com || 0, rare: a.holdings.rare || 0, epic: a.holdings.epic || 0 } };
-  const v = { bank: f.real ? 0 : Math.round(pre.bank), played, level: pre.level, exp: Math.round(pre.exp * 100) / 100,
+  const v = { bank: f.real ? 0 : Math.max(0, Math.round(pre.bank)), played, level: pre.level, exp: Math.round(pre.exp * 100) / 100,
     holdings: Object.fromEntries(['com', 'rare', 'epic'].map((k) => [k, Math.max(0, Math.round(pre.holdings[k] * 100) / 100)])) };
   const prevE = f.last ? f.last.expected : expectedAt(f, 0);
   const prevA = f.last ? f.last.actual : expectedAt(f, 0);
@@ -1223,15 +1225,16 @@ function followCheckIn(i) {
     A = actualPoint(f, v, spent);
     // Overshot the step (more bank used than planned)? Compare at the time you actually used, so the
     // extra time's earnings don't read as being ahead. Bought early? Compare at the step itself.
-    const atStep = s ? expectedAt(f, done) : null;
-    E = !s ? expectedAt(f, f.next, A.t) : A.t > atStep.t ? expectedAt(f, done, A.t) : atStep;
+    const atStep = at ? expectedAt(f, done) : null;
+    E = !at ? expectedAt(f, f.next, A.t) : A.t > atStep.t ? expectedAt(f, done, A.t) : atStep;
     rt = realTimeGains(f, prevE, prevA, E, A);
     warnEl.hidden = !rt;
     if (rt) warnEl.textContent = `You gained more ${rt.key === 'xp' ? 'Exp' : CURRENCY_LABELS[rt.key]} (${fmt(rt.actual, rt.key === 'xp' ? 0 : 2)}) than ${fmt(Math.max(0, A.t - prevA.t))} sec of banked time should give (about ${fmt(rt.expected, rt.key === 'xp' ? 0 : 2)}). Looks like the game also ran in real time, so this one is left out of the Log.`;
     if (!touched) countBox.checked = !rt;
   }
   const body = h('div', { class: 'follow-dlg' },
-    h('p', { class: 'small muted' }, s || f.real ? 'Filled in with what the plan expects now. Change any that differ.' : 'Your numbers now.'),
+    end ? h('p', { class: 'small' }, 'Your numbers at the end of this plan. Then the next target is planned from them.') : null,
+    h('p', { class: 'small muted' }, at || f.real ? 'Filled in with what the plan expects now. Change any that differ.' : 'Your numbers now.'),
     h('div', { class: 'grid2' },
       f.real ? field('Seconds played (since you started)', () => v.played, (x) => { v.played = x; }, true)
         : field('Banked seconds', () => v.bank, (x) => { v.bank = x; }, true),
@@ -1241,13 +1244,13 @@ function followCheckIn(i) {
     warnEl,
     h('label', { class: 'choice' }, countBox, h('span', {}, 'Count in the Log')));
   check();
-  const title = !s ? 'Check in' : s.type === 'level' ? `Level ${s.level}: check in` : `Bought ${upgradeLabel(s.id)} ${s.to}: check in`;
+  const title = end ? 'End of the plan: check in' : !s ? 'Check in' : s.type === 'level' ? `Level ${s.level}: check in` : `Bought ${upgradeLabel(s.id)} ${s.to}: check in`;
   dialog(title, body, [{ label: 'Cancel', value: '' }, { label: 'Done', value: 'ok', primary: true }]).then((r) => {
     if (r !== 'ok') return;
     check();
     const counted = countBox.checked;
     const now = new Date().toISOString();
-    change(s ? `Checked in: ${stepLabel(s)}` : 'Checked in', (dd) => {
+    change(end ? 'Checked in at the end of the plan' : s ? `Checked in: ${stepLabel(s)}` : 'Checked in', (dd) => {
       const x = dd.account, F = dd.follow, bb = dd.builds.find((y) => y.id === F.buildId);
       if (v.level > x.arch_level) for (const y of dd.builds) if (y.id !== bb.id) y.reoptimize = true;
       x.banked_seconds = v.bank; x.arch_level = v.level; x.current_exp = v.exp;
@@ -1261,7 +1264,7 @@ function followCheckIn(i) {
       F.clock = (F.clock || 0) + Math.max(0, A.t - (F.used || 0));
       F.used = A.t;
       F.alert = null;
-      const label = s ? stepLabel(s) : 'check-in';
+      const label = end ? 'end of the plan' : s ? stepLabel(s) : 'check-in';
       if (counted) {
         F.segSteps = [...(F.segSteps || []), { label, seconds: A.t, expected: shown(F, E), actual: { bank: v.bank, level: v.level, exp: v.exp, holdings: { ...v.holdings } } }];
         const entry = finishEntry(F.seg, x, bb, { banked: v.bank, level: v.level, exp: v.exp, holdings: { ...v.holdings } },
@@ -1279,7 +1282,7 @@ function followCheckIn(i) {
       F.snap = snapKey(x, bb);
     });
     if (counted) toast(`Checked in and saved to the Log`);
-    recheckFollow();
+    if (end) stopFollowing(true); else recheckFollow();
   });
 }
 
