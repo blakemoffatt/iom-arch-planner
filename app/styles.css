@@ -357,3 +357,6 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .field.decide { max-width: 16em; margin-bottom: 8px; }
 .warn-text { color: var(--warn-fg); }
 .goal-table td:first-child { white-space: normal; }
+.ext-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(15em, 1fr)); gap: 2px 16px; }
+.ext .field { margin: 0 0 8px 28px; }
+label.check.muted { opacity: .55; }

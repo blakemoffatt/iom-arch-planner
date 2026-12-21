@@ -52,19 +52,25 @@ export function overCap(account, build) {
 export function engineState(account, stats) {
   const ext = { ...account.external_levels };
   if (!account.geoduck_unlocked) ext[8] = 0;
+  // As upstream: nothing your ascension or Hades can't have yet.
+  const cards = {};
+  for (const [id, lv] of Object.entries(account.cards || {})) {
+    const open = (account.asc1_unlocked || !id.startsWith('div')) && (account.asc2_unlocked || !id.endsWith('4'));
+    cards[id] = open ? Math.min(lv | 0, account.hades_unlocked ? 4 : 3) : 0;
+  }
   return {
     asc1_unlocked: !!account.asc1_unlocked,
     asc2_unlocked: !!account.asc2_unlocked,
     arch_level: account.arch_level | 0,
     current_max_floor: account.current_max_floor | 0,
     hades_idol_level: ext[21] | 0,
-    total_infernal_cards: account.total_infernal_cards | 0,
+    total_infernal_cards: account.hades_unlocked ? account.total_infernal_cards | 0 : 0,
     starting_speed_pool: account.starting_speed_pool | 0,
     arch_ability_infernal_bonus: (parseFloat(account.arch_ability_infernal_bonus_pct) || 0) / 100,
     base_stats: { ...emptyStats(), ...stats },
     upgrade_levels: { ...account.upgrade_levels },
     external_levels: ext,
-    cards: { ...account.cards },
+    cards,
   };
 }
 

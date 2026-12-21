@@ -7,7 +7,7 @@ import {
 } from '../src/gamedata.js';
 import {
   newAccount, newBuild, unassigned, overCap, engineState, fromOptimizerExport, accountDiffs,
-  adoptLevels, guessGoal, ignoredExternals,
+  adoptLevels, guessGoal, ignoredExternals, IGNORED_EXTERNALS,
 } from '../src/account.js';
 import { makeCode, readText } from '../src/codes.js';
 import { SimPool, Cancelled } from '../src/sim.js';
@@ -147,7 +147,7 @@ function dialog(title, body, buttons) {
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['account', 'Account'], ['builds', 'Builds'], ['plan', 'Plan'], ['upgrades', 'Upgrades'], ['log', 'Log'], ['settings', 'Settings'], ['help', 'Help']]
+    ? [['account', 'Account'], ['builds', 'Builds'], ['upgrades', 'Upgrades'], ['plan', 'Plan'], ['log', 'Log'], ['settings', 'Settings'], ['help', 'Help']]
     : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
 }
 
@@ -1778,25 +1778,76 @@ function accountTab() {
         (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 })))),
     idolsCard(a),
     upgradesCard(a),
-    h('section', { class: 'card' }, h('h2', {}, 'Other settings'),
-      details('acc-asc', 'Ascension and abilities',
-        ['asc1_unlocked', 'asc2_unlocked', 'geoduck_unlocked', 'hades_unlocked'].map((k) => h('label', { class: 'check' },
-          h('input', { type: 'checkbox', checked: !!a[k], onchange: (e) => setAcc(k, (x) => { x[k] = e.target.checked; }) }),
-          { asc1_unlocked: 'Ascension 1 unlocked', asc2_unlocked: 'Ascension 2 unlocked',
-            geoduck_unlocked: 'Geoduck unlocked', hades_unlocked: 'Hades unlocked' }[k])),
-        numberField('Arch ability infernal bonus (%)', a.arch_ability_infernal_bonus_pct,
-          (v) => setAcc('Infernal bonus', (x) => { x.arch_ability_infernal_bonus_pct = v; }), { decimals: true, step: 0.01 }),
-        numberField('Total infernal cards', a.total_infernal_cards, (v) => setAcc('Infernal cards', (x) => { x.total_infernal_cards = v; })),
-        numberField('Starting speed pool', a.starting_speed_pool, (v) => setAcc('Speed pool', (x) => { x.starting_speed_pool = v; }))),
-      details('acc-ext', 'Bonuses from outside Arch',
-        h('p', { class: 'muted tiny' }, 'Same rows as the Arch optimizer. Pet ranks use −1 for not unlocked.'),
-        h('div', { class: 'grid2' }, EXTERNAL_UI_GROUPS.flatMap((g) => g.rows.map((row, i) => numberField(
-          g.rows.length > 1 ? `${g.name} (${i + 1})` : g.name, a.external_levels[row] ?? 0,
-          (v) => setAcc(g.name, (x) => { x.external_levels[row] = v; }), { min: -1 }))))),
-      details('acc-cards', 'Cards',
-        h('div', { class: 'grid4' }, BLOCK_IDS.map((id) => numberField(id, a.cards[id] | 0,
-          (v) => setAcc(`Card ${id}`, (x) => { x.cards[id] = v; })))))),
+    otherSettings(a),
   ];
+}
+
+const CARD_LEVELS = ['None', 'Regular', 'Gilded', 'Poly', 'Infernal'];
+const ASC2_GROUPS = ['kromak', 'world_quest_22', 'challenge_14', 'challenge_17'];   // upstream clears these without Ascension 2
+
+/** A checkbox row. */
+function checkRow(label, checked, onSet, { disabled = false, help = null } = {}) {
+  return h('label', { class: 'check' + (disabled ? ' muted' : '') },
+    h('input', { type: 'checkbox', checked: !!checked, disabled, onchange: (e) => onSet(e.target.checked) }),
+    h('span', {}, label, help ? h('span', { class: 'muted tiny' }, ` · ${help}`) : null));
+}
+
+/** One bonus from outside Arch, with the control its kind needs (checkbox, rank, level). */
+function extControl(a, g) {
+  const ext = a.external_levels, v = ext[g.rows[0]] ?? 0;
+  const setRows = (label, val, rows = g.rows) => setAcc(label, (x) => { for (const r of rows) x.external_levels[r] = val; });
+  const ignored = g.rows.every((r) => IGNORED_EXTERNALS[r]) ? 'the engine ignores this' : null;
+  if (g.ui_type === 'skill' || g.ui_type === 'bundle') {
+    return checkRow(g.name, v >= 1, (on) => setRows(g.name, on ? 1 : 0), { help: ignored });
+  }
+  if (g.ui_type === 'pet') {
+    const pet = g.name.replace(' Quest Rank', '');
+    return h('div', { class: 'ext' }, checkRow(`${pet} unlocked`, v >= 0, (on) => setRows(pet, on ? 0 : -1)),
+      v >= 0 ? numberField('Quest rank', v, (n) => setRows(g.name, Math.min(g.max, Math.max(0, n))), { help: `0 to ${g.max}` }) : null);
+  }
+  if (g.id === 'geoduck') {
+    return h('div', { class: 'ext' }, checkRow('Geoduck unlocked', a.geoduck_unlocked, (on) => setAcc('Geoduck unlocked', (x) => { x.geoduck_unlocked = on; })),
+      a.geoduck_unlocked ? numberField('Geoduck Tribute', v, (n) => setRows(g.name, Math.min(g.max, Math.max(0, n)))) : null);
+  }
+  if (g.id === 'kromak') {
+    const gilded = ext[g.rows[1]] ?? 0;
+    return h('div', { class: 'ext' }, checkRow('Kromak Statue upgraded', v >= 1, (on) => setRows(g.name, on ? 1 : 0, [g.rows[0]]), { help: ignored }),
+      v >= 1 ? numberField('W4 Statues Gilded', gilded, (n) => setRows('W4 Statues Gilded', Math.min(g.max, Math.max(0, n)), [g.rows[1]]), { help: `0 to ${g.max}` }) : null);
+  }
+  if (g.ui_type === 'card') {
+    const top = a.hades_unlocked ? 4 : 3;
+    return h('div', { class: 'ext' }, h('label', { class: 'field' }, h('span', {}, g.name),
+      h('select', { onchange: (e) => setRows(g.name, parseInt(e.target.value, 10)) },
+        CARD_LEVELS.slice(0, top + 1).map((l, i) => h('option', { value: i, selected: i === Math.min(v, top) }, l)))),
+      v >= 4 && a.hades_unlocked ? numberField('Infernal cooldown bonus (%)', a.arch_ability_infernal_bonus_pct,
+        (n) => setAcc('Infernal bonus', (x) => { x.arch_ability_infernal_bonus_pct = n; }), { decimals: true, step: 0.01 }) : null);
+  }
+  return numberField(g.name, v, (n) => setRows(g.name, Math.min(g.max ?? 9999, Math.max(0, n))),
+    { help: [g.max != null ? `0 to ${fmt(g.max)}` : null, ignored].filter(Boolean).join(' · ') || null });
+}
+
+/** Ascension, bonuses from outside Arch and cards: only what your progress can have. */
+function otherSettings(a) {
+  const groups = EXTERNAL_UI_GROUPS.filter((g) => g.id !== 'hestia' && g.id !== 'hades'   // on the Idols card
+    && (a.asc2_unlocked || !ASC2_GROUPS.includes(g.id)));
+  const cardOpen = (id) => (a.asc1_unlocked || !id.startsWith('div')) && (a.asc2_unlocked || !id.endsWith('4'));
+  const top = a.hades_unlocked ? 4 : 3;
+  return h('section', { class: 'card' }, h('h2', {}, 'Other settings'),
+    details('acc-asc', 'Ascension',
+      checkRow('Ascension 1 unlocked', a.asc1_unlocked, (on) => setAcc('Ascension 1', (x) => { x.asc1_unlocked = on; if (!on) x.asc2_unlocked = false; })),
+      checkRow('Ascension 2 unlocked', a.asc2_unlocked, (on) => setAcc('Ascension 2', (x) => { x.asc2_unlocked = on; }),
+        { disabled: !a.asc1_unlocked, help: a.asc1_unlocked ? null : 'needs Ascension 1' }),
+      numberField('Starting speed pool', a.starting_speed_pool, (v) => setAcc('Speed pool', (x) => { x.starting_speed_pool = v; }))),
+    details('acc-ext', 'Bonuses from outside Arch',
+      h('div', { class: 'ext-list' }, groups.map((g) => extControl(a, g))),
+      a.asc2_unlocked ? null : h('p', { class: 'muted tiny' }, 'Kromak Statue, World Quest 22 and Divine Challenges 14 and 17 show once Ascension 2 is unlocked.')),
+    details('acc-cards', 'Cards',
+      h('div', { class: 'grid4' }, BLOCK_IDS.filter(cardOpen).map((id) => h('label', { class: 'field' }, h('span', {}, id),
+        h('select', { onchange: (e) => setAcc(`Card ${id}`, (x) => { x.cards[id] = parseInt(e.target.value, 10); }) },
+          CARD_LEVELS.slice(0, top + 1).map((l, i) => h('option', { value: i, selected: i === Math.min(a.cards[id] | 0, top) }, l)))))),
+      a.hades_unlocked ? numberField('Total infernal cards', a.total_infernal_cards, (v) => setAcc('Infernal cards', (x) => { x.total_infernal_cards = v; }))
+        : h('p', { class: 'muted tiny' }, 'Infernal cards need the Hades idol (Idols card, Divine).'),
+      a.asc1_unlocked && a.asc2_unlocked ? null : h('p', { class: 'muted tiny' }, `${a.asc1_unlocked ? '' : 'Divine cards need Ascension 1. '}Tier 4 cards need Ascension 2.`)));
 }
 
 /** A <details> that starts open or closed (remembers what you change). */
@@ -1861,6 +1912,8 @@ function idolsCard(a) {
       h('p', { class: 'small' }, `${fmt(n)} crafted · ${fmt(Math.max(0, total - n))} from Idol Tokens`,
         entered ? null : h('span', { class: 'muted' }, ' (no craft cost entered, so none crafted)')),
       goalLine(a, type),
+      list.some((i) => i.id === 'hades') ? checkRow('Blackened Basker Legendary Fish T2 reached', a.hades_unlocked,
+        (on) => setAcc('Hades fish', (x) => { x.hades_unlocked = on; }), { help: 'Hades needs it (with Arch level 85); it also allows Infernal cards' }) : null,
       h('div', { class: 'grid2 idol-grid' }, open.map((i) => {
         const s = idolState(a, i);
         return [numberField(`${i.name} (max ${fmt(i.cap)})`, idolCount(a, i), (v) => setAcc(`${i.name} idols`, (x) => {

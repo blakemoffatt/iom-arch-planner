@@ -59,6 +59,7 @@ export function idolState(a, idol, owned = typeTotal(a, idol.type), count = idol
   if (count >= idol.cap) return { open: false, maxed: true, why: 'Maxed' };
   if (idol.asc > ascOf(a)) return { open: false, why: `Ascension ${idol.asc} to unlock` };
   if (idol.arch && a.arch_level < idol.arch) return { open: false, why: `Arch level ${a.arch_level}/${idol.arch} to unlock` };
+  if (idol.id === 'hades' && !a.hades_unlocked) return { open: false, why: 'Blackened Basker Legendary Fish T2 to unlock' };
   const ob = a.obelisk_level;
   if (idol.obelisk && ob != null && ob < idol.obelisk) return { open: false, why: `Obelisk level ${ob}/${idol.obelisk} to unlock` };
   if (owned < idol.need) return { open: false, why: `${owned}/${idol.need} ${CURRENCY_LABELS[idol.type]} idols to unlock` };
