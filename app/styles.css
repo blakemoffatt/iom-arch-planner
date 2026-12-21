@@ -329,3 +329,7 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .res-table tr.diff td { font-size: .78rem; border-top: 1px solid var(--line); }
 .follow-dlg .grid2 { margin-top: 6px; }
 @media (max-width: 420px) { .step-row .small-btn { white-space: normal; max-width: 6.2em; line-height: 1.2; } }
+
+/* Idols */
+.idol-grid .field > span:first-child { font-size: .8rem; }
+.idol-blurb ul { margin: 2px 0 8px; }

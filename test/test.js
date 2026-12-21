@@ -9,6 +9,7 @@ import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget } from '../src/target.js';
+import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS } from '../src/idols.js';
 import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey } from '../src/follow.js';
 import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
@@ -321,6 +322,25 @@ await test('Active mode with no banked time: seconds played drive the comparison
   return { ok: f.real && E.bank === 0 && A.t === 1100 && Math.abs(dx.xp.diff) < 1e-6 && lateAt.bank.diff === -100
       && realTimeGains(f, start, start, E, A) === null,
     detail: `real ${f.real}; time diff at step ${lateAt.bank.diff} sec; Exp diff at time played ${dx.xp.diff.toFixed(6)}` };
+});
+
+// ---- Idols ----
+await test('Idols: craft cost, crafted count from the game\'s cost, pool and unlocks', () => {
+  const acc = { arch_level: 30, obelisk_level: 34, external_levels: {}, holdings: {},
+    idols: { athena: 18, cassandra: 20, demeter: 4, apollo: 7, pandora: 1, andromeda: 6, zeus: 3 }, idol_costs: { com: 17.1, rare: 1.21 } };
+  const byId = (id) => IDOLS.find((i) => i.id === id);
+  const costOk = Math.abs(craftCost(0) - 1) < 1e-9 && Math.abs(craftCost(33) - 17.102) < 0.001 && craftCost(107) === 999 && craftCost(500) === 999;
+  const nOk = craftedFrom(17.1) === 33 && craftedFrom(1.21) === 2 && craftedFrom(1) === 0 && craftedFrom(999) === 107;
+  const eros = idolState(acc, byId('eros')).why, hera = idolState(acc, byId('hera'), 95).why;
+  const c = craftsFor(100, 33);   // 17.10 + 18.46 + 19.92 + 21.49 = 76.97; the 5th (23.17) is too much
+  const ex = expectedIdols(acc, 'com', 9);
+  const sum = Object.values(ex.per).reduce((x, y) => x + y, 0);
+  const athenaOk = Math.abs(ex.per.athena - (8 / 3 + 1 / 4)) < 0.1;
+  const rows = craftable(acc, { com: 100, rare: 0 });
+  return { ok: costOk && nOk && eros === '42/50 Common idols to unlock' && hera === 'Obelisk level 34/35 to unlock'
+      && c.crafts === 4 && Math.abs(sum - 9) < 1e-9 && ex.unlocks.length === 1 && ex.unlocks[0].name === 'Eros' && ex.unlocks[0].after === 8
+      && athenaOk && rows.length === 1 && rows[0].crafts === 4,
+    detail: `cost(33) ${craftCost(33).toFixed(3)}; Eros: ${eros}; Hera at 95: ${hera}; 100 Common buys ${c.crafts} (${c.spent.toFixed(2)}); 9 crafts: ${JSON.stringify(Object.fromEntries(Object.entries(ex.per).filter(([, v]) => v).map(([k, v]) => [k, +v.toFixed(2)])))}, unlocks ${JSON.stringify(ex.unlocks)}` };
 });
 
 // ---- results log (step 6) ----

@@ -15,6 +15,7 @@ import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { nextTarget } from '../src/target.js';
 import { plan } from '../src/planner.js';
+import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable } from '../src/idols.js';
 import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep } from '../src/follow.js';
 import { optimize, evenSplit } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
@@ -93,6 +94,7 @@ const ui = {
   ratesEls: new Map(),  // build id -> element to fill
   lastShown: new Map(), // build id -> last rates shown (kept on screen while updating)
   open: new Set(),      // <details> ids left open
+  shut: new Set(),      // ones that start open but were closed
 };
 let pool = null;
 const getPool = () => (pool ||= new SimPool());
@@ -909,6 +911,7 @@ function reason(res, decide) {
     h('ul', {}, lv.map((o) => h('li', {}, `${o.build.name}: ${res.toLevel[o.build.id] != null ? secs(res.toLevel[o.build.id]) : 'over 400,000 sec'}`)))));
   out.push(h('div', { class: 'why small' }, h('p', {}, `Over the next ${secs(res.horizon)}:`),
     h('ul', {}, res.options.map((o) => h('li', {}, `${o.build.name} ${gets(o, res.level)}`)))));
+  out.push(idolBlurb(res, win));
   if (res.options.length < 2) return out;
   // Compared with the runner-up on the deciding rate.
   const gap = win.value[decide] - next.value[decide];
@@ -932,6 +935,42 @@ function reason(res, decide) {
     also));
   out.push(h('p', { class: 'muted tiny' }, 'Gains are the change in each rate by the end of the stretch, compared with now.'));
   return out;
+}
+
+const idolNum = (x) => (Math.abs(x - Math.round(x)) < 0.05 ? fmt(Math.round(x)) : fmt(x, 1));
+
+/** "9 Common idols (2.9 Athena, …)" lines for a set of fragments. */
+function idolLines(a, frags) {
+  const rows = craftable(a, frags);
+  if (!rows.length) return [h('li', { class: 'muted' }, 'Not enough fragments for any idol')];
+  return rows.map((r) => {
+    const names = shownIdols(a, r.type).filter((i) => r.per[i.id] >= 0.05)
+      .map((i) => `${idolNum(r.per[i.id])} ${i.name}`);
+    const un = r.unlocks.map((u) => `${u.name} unlocks after ${u.after}`);
+    return h('li', {}, `${fmt(r.crafts)} ${CURRENCY_LABELS[r.type]} idol${r.crafts > 1 ? 's' : ''} (${names.join(', ')})`,
+      un.length ? h('span', { class: 'muted' }, ` · ${un.join(', ')}`) : null,
+      r.wasted > 0.05 ? h('span', { class: 'muted' }, ` · ${idolNum(r.wasted)} with nothing left to craft`) : null);
+  });
+}
+
+/** Potential craftable idols over the stretch, for the suggested build and (folded) the others. */
+function idolBlurb(res, win) {
+  const a = D().account;
+  const block = (o) => {
+    const p = o.plan, all = {};
+    for (const k of IDOL_TYPES) all[k] = (a.holdings[k] || 0) + (p.earned[k] || 0);
+    return [
+      h('p', {}, 'Crafting with what you’d have after the plan’s upgrades:'), h('ul', {}, idolLines(a, p.end.holdings)),
+      h('p', {}, 'Or skipping the upgrades and crafting with everything:'), h('ul', {}, idolLines(a, all)),
+    ];
+  };
+  const others = res.options.filter((o) => o !== win);
+  return h('div', { class: 'why small idol-blurb' },
+    h('p', {}, h('strong', {}, `Potential craftable idols by the end of the stretch (${win.build.name})`)),
+    block(win),
+    others.length ? fold('plan-idols-others', 'On the other builds', false,
+      others.map((o) => h('div', { class: 'why' }, h('p', {}, h('strong', {}, o.build.name)), block(o)))) : null,
+    h('p', { class: 'muted tiny' }, 'Expected counts: each craft is a random pick from that type’s pool. Includes the fragments you hold now. Skipping the upgrades uses the plan’s earnings, so it’s a bit high.'));
 }
 
 /** Options side by side: one column per build. */
@@ -1603,10 +1642,13 @@ function accountTab() {
         { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` }),
       numberField('Max stage reached', a.current_max_floor, (v) => setAcc('Max stage', (x) => { x.current_max_floor = Math.max(1, v); }),
         { min: 1, help: 'Unlocks upgrades and sets the stage-push target' }),
-      numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; }))),
+      numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
+      numberField('Obelisk level', a.obelisk_level ?? '', (v) => setAcc('Obelisk level', (x) => { x.obelisk_level = Math.max(1, v); }),
+        { min: 1, help: 'From the main game. Some idols need it to unlock' })),
     h('section', { class: 'card' }, h('h2', {}, 'Holdings'),
       h('div', { class: 'grid2' }, holdingKeys.map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
         (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 })))),
+    idolsCard(a),
     upgradesCard(a),
     h('section', { class: 'card' }, h('h2', {}, 'Other settings'),
       details('acc-asc', 'Ascension and abilities',
@@ -1627,6 +1669,51 @@ function accountTab() {
         h('div', { class: 'grid4' }, BLOCK_IDS.map((id) => numberField(id, a.cards[id] | 0,
           (v) => setAcc(`Card ${id}`, (x) => { x.cards[id] = v; })))))),
   ];
+}
+
+/** A <details> that starts open or closed (remembers what you change). */
+function fold(id, summary, startOpen, ...kids) {
+  const isOpen = ui.open.has(id) || (startOpen && !ui.shut.has(id));
+  const el = h('details', { open: isOpen }, h('summary', {}, summary), ...kids);
+  el.addEventListener('toggle', () => {
+    if (el.open) { ui.open.add(id); ui.shut.delete(id); } else { ui.open.delete(id); ui.shut.add(id); }
+  });
+  return el;
+}
+
+/** Idols you own per type, the next craft cost from the game, and what's unlocked. */
+function idolsCard(a) {
+  const groups = IDOL_TYPES.map((type) => {
+    const list = shownIdols(a, type);
+    if (!list.length) return null;
+    const total = typeTotal(a, type);
+    const cost = typeCost(a, type);
+    const n = craftedFrom(cost);
+    const pool = list.filter((i) => idolState(a, i).open);
+    const nextLock = list.map((i) => ({ i, s: idolState(a, i) })).find((x) => !x.s.open && !x.s.maxed);
+    const label = CURRENCY_LABELS[type];
+    const summary = `${label}: ${total} owned · next craft ${fmt(cost, cost < 10 ? 2 : 1)}${nextLock ? ` · ${nextLock.i.name} ${nextLock.s.why.replace(' to unlock', '')}` : ''}`;
+    return fold(`idols-${type}`, summary, total > 0,
+      h('div', { class: 'grid2' },
+        numberField('Next craft cost', (a.idol_costs || {})[type] || '', (v) => setAcc(`${label} idol cost`, (x) => {
+          x.idol_costs = { ...(x.idol_costs || {}), [type]: v };
+        }), { decimals: true, step: 0.01, help: `As the game shows it. ${n} crafted, so the next 5 cost ${fmt([0, 1, 2, 3, 4].reduce((s, k) => s + craftCost(n + k), 0), 1)}` }),
+        h('div', { class: 'field' }, h('span', {}, 'Crafting pool'),
+          h('span', { class: 'small' }, pool.length ? pool.map((i) => i.name).join(', ') : 'Nothing (all locked or maxed)'),
+          h('span', { class: 'muted tiny' }, pool.length > 1 ? ` · each craft is 1 in ${pool.length}` : ''))),
+      h('div', { class: 'grid2 idol-grid' }, list.map((i) => {
+        const s = idolState(a, i);
+        return numberField(`${i.name} (max ${fmt(i.cap)})`, idolCount(a, i), (v) => setAcc(`${i.name} idols`, (x) => {
+          const val = Math.min(i.cap, Math.max(0, v));
+          if (i.ext != null) x.external_levels = { ...x.external_levels, [i.ext]: val };
+          else x.idols = { ...(x.idols || {}), [i.id]: val };
+        }), { help: s.why });
+      })));
+  }).filter(Boolean);
+  return h('section', { class: 'card' }, h('h2', {}, 'Idols'),
+    h('p', { class: 'muted small' }, 'How many of each idol you own (crafted or from tokens), and the next craft cost per type as the game shows it. The cost tells the planner how many you’ve crafted.'),
+    a.obelisk_level == null ? h('p', { class: 'warn small' }, 'Enter your Obelisk level (Progress, above) so idols that need it show as locked.') : null,
+    groups);
 }
 
 function upgradesCard(a) {
