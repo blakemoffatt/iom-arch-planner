@@ -4,6 +4,7 @@ import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps, ne
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
+import { syncUrl } from '../src/sync.js';
 import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
@@ -390,6 +391,36 @@ await test('Next stage unlocks: max stage 7 opens Flat Damage, Super Crit Chance
   return { ok: next && next.stage === 9 && json(next.ids) === '[20]' && locked.length === 1 && locked[0].id === 20
       && !upgradeOptions(acc, { stats: imported.lvl30_rare.stats }).some((o) => o.id === 20),
     detail: `stage ${next && next.stage}: ${next && next.ids.map(upgradeName).join(', ')}` };
+});
+
+// ---- sync ----
+await test('Sync script: saves in parts, refuses an out-of-date save, keeps 5 copies, checks what it is sent', async () => {
+  // Runs the real Google script against stand-ins for Google's services.
+  const src = await fetch('../tools/sync-script.gs').then((r) => r.text());
+  const kv = new Map();
+  const props = { getProperty: (k) => kv.get(k) ?? null, deleteProperty: (k) => kv.delete(k),
+    setProperty: (k, v) => { if (v.length > 9000) throw new Error('value too big'); kv.set(k, v); },
+    setProperties: (o) => Object.entries(o).forEach(([k, v]) => props.setProperty(k, v)) };
+  const env = [{ getScriptProperties: () => props }, { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    { MimeType: { JSON: 'json' }, createTextOutput: (t) => ({ setMimeType: () => t }) }];
+  const gs = new Function('PropertiesService', 'LockService', 'ContentService', `${src}; return { doGet, doPost };`)(...env);
+  const get = (parameter = {}) => JSON.parse(gs.doGet({ parameter }));
+  const post = (o) => JSON.parse(gs.doPost({ postData: { contents: typeof o === 'string' ? o : JSON.stringify(o) } }));
+  const code = (n) => 'ARCH1:' + String(n).repeat(20000);
+  const empty = get();
+  const first = post({ data: code(1), base: 0, device: 'Desktop' });
+  const clash = post({ data: code(2), base: 0, device: 'iPhone' });
+  const kept = get().data === code(1);
+  const forced = post({ data: code(2), base: 0, device: 'iPhone', force: true });
+  for (let i = 3; i <= 8; i++) post({ data: code(i), base: i - 1 });
+  const now = get(), old = get({ rev: '4' }), gone = get({ rev: '3' });
+  const bad = [post({ data: '<script>', base: 8 }), post({ data: 'ARCH1:' + 'a'.repeat(50000), base: 8 }), post('nope'), get({ slot: 'other' })];
+  return { ok: empty.ok && empty.rev === 0 && empty.data === null && first.rev === 1 && clash.conflict && !clash.ok && clash.data === code(1) && kept
+      && forced.rev === 2 && now.rev === 8 && now.data === code(8) && now.copies.length === 5 && old.data === code(4) && gone.data === null
+      && kv.size === 5 * 3 + 1 && bad.every((b) => b.ok === false && b.error) && get({ slot: 'test' }).rev === 0
+      && syncUrl(' https://script.google.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec?x=1 ') === 'https://script.google.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec'
+      && syncUrl('https://example.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec') === null,
+    detail: `revision ${now.rev}, ${now.copies.length} copies, ${kv.size} stored values` };
 });
 
 // ---- codes ----
