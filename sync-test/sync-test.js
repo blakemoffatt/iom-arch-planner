@@ -57,3 +57,17 @@ run.addEventListener('click', async () => {
     if (e.message !== 'stopped') line(false, e instanceof TypeError ? 'Couldn’t reach the script. Check the connection and the address.' : e.message);
   } finally { run.disabled = false; }
 });
+
+// Fetched up front: iPhone only allows copying straight from the tap.
+const copy = document.getElementById('copy');
+fetch('../tools/sync-script.gs').then((r) => { if (!r.ok) throw new Error(); return r.text(); }).then((script) => {
+  copy.disabled = false;
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(script); copy.textContent = 'Copied ✓'; } catch {
+      const t = document.createElement('textarea');
+      t.value = script; t.readOnly = true; t.rows = 8; t.style.width = '100%';
+      copy.after(t); t.select();
+      copy.textContent = 'Couldn’t copy: select the text below';
+    }
+  });
+}).catch(() => { copy.textContent = 'Couldn’t load the script. Reload the page.'; });

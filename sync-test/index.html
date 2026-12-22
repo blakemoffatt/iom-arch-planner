@@ -47,7 +47,8 @@
   .credit a { color: inherit; }
   input { font: inherit; width: 100%; padding: 10px; border-radius: 10px; border: 1px solid var(--line);
           background: var(--card); color: var(--fg); margin-bottom: 12px; }
-  ul { list-style: none; padding: 0; margin: 12px 0 0; } li { padding: 6px 0; border-top: 1px solid var(--line); }
+  ol { padding-left: 1.3em; margin: 12px 0 0; } ol li { border: 0; padding: 4px 0; } a { color: var(--accent); }
+  ul { list-style: none; padding: 0; margin: 12px 0 0; } ul li { padding: 6px 0; border-top: 1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -55,6 +56,18 @@
   <h1>Sync test</h1>
   <p class="sub">Checks that this device can save to and load from your Google script. It uses made-up data in a separate test slot, so your real builds aren’t touched.</p>
   <div class="card">
+    <h2>1. Set up the script (once)</h2>
+    <button id="copy" class="secondary" disabled>Copy the script</button>
+    <ol>
+      <li>Open <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">a new Google script</a>. On a phone, switch your browser to the desktop site if the editor looks cut off.</li>
+      <li>Delete everything in the editor, paste the script, and save it.</li>
+      <li>Tap Deploy, then New deployment. For the type, choose Web app.</li>
+      <li>Set “Execute as” to Me and “Who has access” to Anyone, then tap Deploy.</li>
+      <li>Copy the Web app URL. It ends in /exec.</li>
+    </ol>
+  </div>
+  <div class="card">
+    <h2>2. Test it (on each device)</h2>
     <label for="url">Script web address (ends in /exec). Treat it like a password.</label>
     <input id="url" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
     <button id="run">Run the test</button>
