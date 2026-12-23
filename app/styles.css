@@ -176,7 +176,8 @@ summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
 .fresh { margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); color: var(--muted); }
 .fresh.busy { color: var(--accent); }
 .stale-bar { justify-content: space-between; background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
-.stale-bar .small-btn { flex: none; margin: 0; }
+.stale-bar .small-btn, .plan-bar .small-btn { flex: none; margin: 0; }
+.plan-bar { justify-content: space-between; }
 .step-row { display: grid; grid-template-columns: 5.2em 1fr auto; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .step-row:last-child { border-bottom: 0; }
 .step-row.done { opacity: .55; }

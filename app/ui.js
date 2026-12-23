@@ -942,6 +942,7 @@ async function runPaths(key, a, d) {
       bank: a.banked_seconds, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS, onProgress, keys: planKeys(d) });
     if (planState.running !== key) return;
     result.ms = performance.now() - t0;
+    result.at = Date.now();
     Object.assign(planState, { key, result, running: null, progress: '', chosen: null });
   } catch (e) {
     if (planState.running !== key) return;
@@ -1265,8 +1266,10 @@ function planTab() {
   if (stale.length) out.push(h('p', { class: 'warn small' }, `You’ve levelled up since ${stale.map((b) => b.name).join(' and ')} ${stale.length > 1 ? 'were' : 'was'} optimized. Optimize on the Builds tab first, then plan.`));
   out.push(busy ? h('div', { class: 'fresh busy small' }, h('div', { id: 'plan-status' }, `${planState.progress || 'Planning…'} (${Math.round(planState.frac * 100)}%)`),
       h('div', { class: 'progress' }, h('div', { id: 'plan-bar', style: `width:${Math.round(planState.frac * 100)}%` })))
-      : planState.error ? h('p', { class: 'warn small' }, `Planning failed: ${planState.error}`)
-        : fresh ? h('p', { class: 'fresh small' }, `Plan is up to date (took ${fmt(res.ms / 1000, 1)} sec).`)
+      : planState.error || fresh ? h('div', { class: `row plan-bar ${planState.error ? 'warn' : 'fresh'} small` },
+        h('span', {}, planState.error ? `Planning failed: ${planState.error}`
+          : `Plan is up to date (checked at ${new Date(res.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}).`),
+        h('button', { class: 'secondary small-btn', onclick: () => { runPaths(key, a, d); render(); } }, planState.error ? 'Try again' : 'Re-check'))
           : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Plan is out of date.' : 'Plan the next target.'),
             h('button', { class: 'small-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update plan' : 'Plan')));
   if (!res) { out.push(idolGoalCard(null, a)); return out; }
@@ -1438,6 +1441,7 @@ function followView(d, a) {
           ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(f.end.holdings[k], 2)}`).join(' · '))), h('span')),
     h('div', { class: 'row wrap' },
       h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in (no purchase)'),
+      f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check the plan') : null,
       f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & plan the next target') : null),
     details('follow-help', 'How Active mode works',
       h('p', { class: 'small' }, 'When you buy the next upgrade in game, tap Buy & check in. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
@@ -1991,6 +1995,15 @@ function goalLine(a, type) {
     g.blocked.map((b) => h('span', { class: 'warn-text' }, ` ${b.name}: ${b.why} first (crafting can’t do that).`)));
 }
 
+/** "Current goal: 5× Minos (you have 0)", for every idol with a goal, however deep its box is folded. */
+function idolGoalText(a) {
+  const goals = IDOL_TYPES.flatMap((type) => shownIdols(a, type)).filter((i) => ((a.idol_goals || {})[i.id] | 0) > 0).map((i) => {
+    const want = Math.min(i.cap, a.idol_goals[i.id] | 0), have = idolCount(a, i);
+    return `${fmt(want)}× ${i.name} (${have >= want ? 'done' : `you have ${fmt(have)}`})`;
+  });
+  return goals.length ? h('p', { class: 'idol-goals' }, h('strong', {}, `Current goal${goals.length > 1 ? 's' : ''}: `), goals.join(', ')) : null;
+}
+
 /** Idols you own per type, the next craft cost from the game, and what's unlocked. */
 function idolsCard(a) {
   const groups = IDOL_TYPES.map((type) => {
@@ -2034,6 +2047,7 @@ function idolsCard(a) {
   }).filter(Boolean);
   return h('section', { class: 'card' }, h('h2', {}, 'Idols'),
     h('p', { class: 'muted small' }, 'How many of each idol you own (crafted or from tokens), and the next craft cost per type as the game shows it. The cost tells the planner how many you’ve crafted.'),
+    idolGoalText(a),
     a.obelisk_level == null ? h('p', { class: 'warn small' }, 'Enter your Obelisk level (Progress, above) so idols that need it show as locked.') : null,
     groups);
 }
