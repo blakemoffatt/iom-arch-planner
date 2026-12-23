@@ -12,7 +12,7 @@ import { compareBuilds } from '../src/compare.js';
 import { nextTarget } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
 import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey } from '../src/follow.js';
-import { optimize, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
+import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
 const out = document.getElementById('out');
@@ -269,6 +269,15 @@ await test('Optimizer moves: same total, within caps, no duplicates; even split 
   const fit = fitSplit(a, { Str: 60, Agi: 0, Per: 0, Int: 0, Luck: 0, Div: 0, Corr: 0 });
   return { ok: ok && total(ev) === statBudget(a) && fit.Str === 30,
     detail: `${ns.length} moves from ${JSON.stringify(st)}; even ${JSON.stringify(ev)}` };
+});
+await test('Optimizer results stay usable unless this build, its priority, levels or upgrades change', () => {
+  const a = imported.lvl30_exp.account, b = { stats: imported.lvl30_exp.stats, goal: 'exp' };
+  const k = (acc, bb) => optimizeKey(pool, acc, bb), base = k(a, b);
+  const same = [k({ ...a, current_exp: 1, banked_seconds: 5, holdings: { com: 999 } }, b), k(a, { ...b, name: 'x', reoptimize: true, noPlan: true })];
+  const differ = [k({ ...a, arch_level: a.arch_level + 1 }, b), k({ ...a, current_max_floor: a.current_max_floor + 1 }, b),
+    k({ ...a, upgrade_levels: { ...a.upgrade_levels, 9: (a.upgrade_levels[9] | 0) + 1 } }, b),
+    k(a, { ...b, goal: 'rare' }), k(a, { ...b, stats: imported.lvl30_rare.stats })];
+  return same.every((x) => x === base) && differ.every((x) => x !== base);
 });
 await test('Optimizer from the imported EXP build (goal EXP): improves on it or confirms it', async () => {
   const a = imported.lvl30_exp.account, b = { stats: imported.lvl30_exp.stats };

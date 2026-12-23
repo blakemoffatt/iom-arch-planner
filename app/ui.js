@@ -17,7 +17,7 @@ import { nextTarget } from '../src/target.js';
 import { plan } from '../src/planner.js';
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep } from '../src/follow.js';
-import { optimize, evenSplit } from '../src/optimize.js';
+import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { LOG_KEYS, startSnapshot, purchasesSince, finishEntry, quickEntry, predict, summarize } from '../src/log.js';
 
@@ -282,9 +282,13 @@ function buildsTab() {
   }
   if (d.builds.length > 1) {
     const ok = d.builds.filter((b) => canOptimize(a, b));
-    out.push(h('section', { class: 'card row' },
-      h('button', { class: 'small-btn', disabled: !ok.length, onclick: () => queueOptimize(ok.map((b) => b.id)) }, 'Optimize all'),
-      h('span', { class: 'muted tiny' }, 'Runs each build’s optimizer in turn. Results stay on each card until you apply or close them.')));
+    const idle = ok.filter((b) => !jobActive(b.id));
+    out.push(h('section', { class: 'card' },
+      h('div', { class: 'row' },
+        h('button', { class: 'small-btn', disabled: !idle.length, onclick: () => queueOptimize(ok.map((b) => b.id)) },
+          ok.length && !idle.length ? 'Optimizing…' : 'Optimize all'),
+        h('span', { class: 'muted tiny' }, 'Runs each build’s optimizer in turn. Results stay on each card until you apply or close them.')),
+      batchStatus()));
   }
   for (const b of d.builds) out.push(buildCard(a, b));
   out.push(h('div', { class: 'row' },
@@ -302,21 +306,68 @@ function buildsTab() {
 // ---- Optimizer (per build) -------------------------------------------------------------------
 // One optimizer job per build, kept until you close it: results stay put while another build runs.
 // Jobs share the workers, so they run one at a time; the rest wait in the queue.
-const opt = { jobs: new Map(), queue: [], current: null };
+// batch: every build queued since the optimizer was last idle, for the status under Optimize all.
+const opt = { jobs: new Map(), queue: [], current: null, batch: [] };
+const jobActive = (id) => ['queued', 'running'].includes((opt.jobs.get(id) || {}).status);
 const optBusy = () => !!opt.current;
-const optKey = (a, b) => [getPool().prepare(engineState(a, b.stats)).hash, b.goal, D().settings.maxSeeds,
-  D().builds.map((x) => `${x.id}:${STATS.map((s) => x.stats[s] | 0).join('-')}`).join(','), a.current_max_floor].join('|');
+const optKey = (a, b) => optimizeKey(getPool(), a, b);
+/** Levelled up since it was optimized, and not since checked and found to be fine. */
+const needsOptimize = (a, b) => {
+  const j = opt.jobs.get(b.id);
+  return !!b.reoptimize && !(j && j.status === 'done' && !j.result.clear && j.key === optKey(a, b));
+};
 const canOptimize = (a, b) => unassigned(a, b) >= 0 && !overCap(a, b).length;
 
 function queueOptimize(ids) {
+  if (!optBusy()) opt.batch = [];
   for (const id of ids) {
     const j = opt.jobs.get(id);
     if (j && (j.status === 'queued' || j.status === 'running')) continue;
     opt.jobs.set(id, { status: 'queued' });
     opt.queue.push(id);
+    if (!opt.batch.includes(id)) opt.batch.push(id);
   }
   render();
   runQueue();
+}
+
+/** Under Optimize all: which build is running and how far along, then what was found. */
+function batchStatus() {
+  const jobs = opt.batch.map((id) => [D().builds.find((b) => b.id === id), opt.jobs.get(id)]).filter(([b]) => b);
+  if (optBusy()) {
+    return h('div', { class: 'batch', role: 'status' },
+      h('div', { class: 'row' }, h('span', { class: 'small', id: 'opt-all-status' }, batchText()),
+        h('button', { class: 'secondary small-btn', onclick: stopAll }, jobs.length > 1 ? 'Stop all' : 'Stop')),
+      h('div', { class: 'progress' }, h('div', { id: 'opt-all-bar', style: `width:${batchShare() * 100}%` })));
+  }
+  const names = (test) => jobs.filter(([, j]) => j && test(j)).map(([b]) => b.name).join(', ');
+  const better = names((j) => j.status === 'done' && j.result.clear);
+  const same = names((j) => j.status === 'done' && !j.result.clear);
+  const failed = names((j) => j.status === 'error');
+  if (!better && !same && !failed) return null;
+  return h('div', { class: 'batch small', role: 'status' },
+    better ? h('p', {}, h('strong', { class: 'good' }, 'Better split found: '), better) : null,
+    same ? h('p', {}, h('strong', {}, 'No clearly better split: '), same) : null,
+    failed ? h('p', { class: 'bad' }, h('strong', {}, 'Failed: '), failed) : null);
+}
+const batchDone = () => opt.batch.filter((id) => !jobActive(id)).length;
+function batchText() {
+  const b = D().builds.find((x) => x.id === opt.current);
+  return `Optimizing ${b ? b.name : 'build'}${opt.batch.length > 1 ? ` (${batchDone() + 1} of ${opt.batch.length})` : ''}…`;
+}
+/** 0..1 through the batch; a build counts by its starting points tried or its time limit, whichever is further. */
+function batchShare() {
+  const j = opt.jobs.get(opt.current);
+  const p = j && j.progress;
+  const part = j && j.status === 'running' ? Math.min(1, Math.max(p ? p.start / p.of : 0, (performance.now() - j.t0) / j.limit)) : 0;
+  return Math.min(1, (batchDone() + part) / (opt.batch.length || 1));
+}
+function stopAll() {
+  for (const id of opt.queue) opt.jobs.delete(id);
+  opt.queue = [];
+  const j = opt.jobs.get(opt.current);
+  if (j) j.cancelled = true;
+  render();
 }
 
 async function runQueue() {
@@ -327,14 +378,16 @@ async function runQueue() {
   const job = opt.jobs.get(id);
   if (!b || !job || job.status !== 'queued') { runQueue(); return; }
   opt.current = id;
-  Object.assign(job, { status: 'running', key: optKey(a, b), cancelled: false, progress: null, t0: performance.now() });
+  const limit = (d.settings.optSeconds || 120) * 1000;
+  Object.assign(job, { status: 'running', key: optKey(a, b), cancelled: false, progress: null, t0: performance.now(), limit });
   if (ui.tab === 'builds') render();
   const starts = [
     ...d.builds.filter((x) => x.id !== b.id).map((x) => ({ label: x.name, stats: x.stats })),
     { label: 'Even spread', stats: evenSplit(a) },
   ];
-  const limit = (d.settings.optSeconds || 120) * 1000;
   const tick = () => {
+    const all = document.getElementById('opt-all-bar');
+    if (all) all.style.width = `${batchShare() * 100}%`;
     const el = document.getElementById(`opt-status-${id}`);
     const bar = document.getElementById(`opt-bar-${id}`);
     const p = job.progress;
@@ -391,7 +444,12 @@ function optimizePanel(a, b) {
   const job = opt.jobs.get(b.id);
   if (!job) return null;
   const metric = goalMetric(b.goal, a);
-  const close = h('button', { class: 'secondary small-btn', onclick: () => { opt.jobs.delete(b.id); render(); } }, 'Close');
+  const close = h('button', { class: 'secondary small-btn', onclick: () => {
+    const checked = b.reoptimize && !needsOptimize(a, b);   // ran at this level and found nothing better
+    opt.jobs.delete(b.id);
+    if (checked) change(`${b.name}: checked the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true });
+    else render();
+  } }, 'Close');
   if (job.status === 'queued') {
     const ahead = (opt.current != null ? 1 : 0) + opt.queue.indexOf(b.id);
     return h('div', { class: 'opt row' }, h('span', { class: 'small muted' }, `Queued: starts after ${ahead} other build${ahead === 1 ? '' : 's'}.`),
@@ -406,19 +464,20 @@ function optimizePanel(a, b) {
   if (job.status === 'error') return h('div', { class: 'warn small row' }, `Optimizer failed: ${job.error}`, close);
   const o = job.result;
   const stale = job.key !== optKey(a, b);
+  const staleNote = stale ? h('p', { class: 'warn small' }, 'This build’s stats or priority, or your levels or upgrades, changed since this ran. Tap Optimize to run it again.') : null;
   const runs = details(`opt-runs-${b.id}`, 'What it tried',
     o.runs.map((r) => h('p', { class: 'small' }, h('strong', {}, `From ${r.label}: `),
       r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`).join(', ') : 'no clearly better move',
       ` → ${splitText(r.stats)}`, r.desc ? ` · ${gainText(r.desc, metric)} vs this build` : '')),
     h('p', { class: 'muted tiny' }, `${fmt(o.checked)} splits checked in ${fmt(o.ms / 1000, 1)} sec${o.timedOut ? ' (stopped at the time limit)' : ''}.`));
   if (!o.gain || !o.clear) {
-    return h('div', { class: 'opt' + (stale ? ' stale' : '') },
+    return h('div', { class: 'opt' + (stale ? ' stale' : '') }, staleNote,
       h('p', { class: 'small' }, h('strong', {}, 'No clearly better split found. '),
         o.gain ? `The best one tried (${splitDiff(o.start, o.best)}) was ${gainText(o.gain, metric)}, within the noise.` : 'This build looks like a local best for its goal.'),
       runs, h('div', { class: 'row wrap' }, close));
   }
   return h('div', { class: 'opt' + (stale ? ' stale' : '') },
-    stale ? h('p', { class: 'warn small' }, 'The build or account changed since this ran.') : null,
+    staleNote,
     h('p', { class: 'small' }, h('strong', { class: 'good' }, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`)),
     h('p', { class: 'small' }, `${splitDiff(o.start, o.best)}`),
     o.effects ? effectsLine(o.effects, a) : null,
@@ -478,7 +537,7 @@ function buildCard(a, b) {
     h('div', { class: 'checks' }, [['noPlan', 'Include in Plan'], ['noUpgrades', 'Show on Upgrades']].map(([k, l]) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: !b[k], onchange: (e) => change(`${b.name}: ${l} ${e.target.checked ? 'on' : 'off'}`,
         (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l))),
-    b.reoptimize ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up since this split was optimized. Tap Optimize below to check it.'),
+    needsOptimize(a, b) ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up since this split was optimized. Tap Optimize below to check it.'),
       h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.map((s) => STAT_LABELS[s] || s).join(', ')}`) : null,
     capNote(a, b, caps),
@@ -490,7 +549,7 @@ function buildCard(a, b) {
     ratesEl,
     optimizePanel(a, b),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'small-btn', disabled: !canOptimize(a, b) || ['queued', 'running'].includes((opt.jobs.get(b.id) || {}).status),
+      h('button', { class: 'small-btn', disabled: !canOptimize(a, b) || jobActive(b.id),
         title: 'Search nearby stat splits for a better one for this priority',
         onclick: () => queueOptimize([b.id]) }, 'Optimize'),
       h('button', { class: 'secondary small-btn', onclick: () => {
@@ -1201,7 +1260,7 @@ function planTab() {
     h('p', { class: 'muted tiny' }, 'Each build is simulated for the whole stretch, so leaving a build out saves the most time. Each priority adds a measurement per build.'));
 
   if (d.follow) return followView(d, a);
-  const stale = d.builds.filter((b) => b.reoptimize);
+  const stale = d.builds.filter((b) => needsOptimize(d.account, b));
   const out = [inputs];
   if (stale.length) out.push(h('p', { class: 'warn small' }, `You’ve levelled up since ${stale.map((b) => b.name).join(' and ')} ${stale.length > 1 ? 'were' : 'was'} optimized. Optimize on the Builds tab first, then plan.`));
   out.push(busy ? h('div', { class: 'fresh busy small' }, h('div', { id: 'plan-status' }, `${planState.progress || 'Planning…'} (${Math.round(planState.frac * 100)}%)`),

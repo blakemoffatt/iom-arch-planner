@@ -16,6 +16,13 @@ const sum = (s) => STATS.reduce((t, k) => t + (s[k] | 0), 0);
 const key = (s) => STATS.map((k) => s[k] | 0).join('-');
 const open = (account) => { const c = statCaps(account); return STATS.filter((k) => c[k] > 0); };
 
+/**
+ * What a build's result depends on: its own split and priority, and the levels and upgrades the
+ * engine reads. Other builds are only extra starting points, so changing them doesn't matter.
+ */
+export const optimizeKey = (pool, account, build) => [pool.prepare(engineState(account, build.stats)).hash,
+  build.goal, account.arch_level | 0, account.current_max_floor | 0].join('|');
+
 /** Fixes a split to this account: drops points over a cap or over budget, ready for filling. */
 export function fitSplit(account, stats) {
   const caps = statCaps(account);
