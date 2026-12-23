@@ -19,6 +19,7 @@ import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, c
 import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep } from '../src/follow.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
+import { startSync, syncCard, syncChip, disconnect, syncOn } from './syncing.js';
 import { LOG_KEYS, startSnapshot, purchasesSince, finishEntry, quickEntry, predict, summarize } from '../src/log.js';
 
 // ---- small helpers ------------------------------------------------------------------------
@@ -157,7 +158,7 @@ function header() {
     ? `Level ${a.arch_level} · max stage ${a.current_max_floor} · ${fmt(a.current_exp)} / ${fmt(expToNext(a.arch_level))} Exp`
     : 'Set up your account to start';
   return h('header', {},
-    h('div', { class: 'title' }, h('h1', {}, 'Arch Planner'), h('p', { class: 'sub' }, sub)),
+    h('div', { class: 'title' }, h('div', { class: 'title-row' }, h('h1', {}, 'Arch Planner'), syncChip()), h('p', { class: 'sub' }, sub)),
     h('nav', { class: 'tabs' }, tabs().map(([id, label]) => h('button', {
       class: 'tab' + (ui.tab === id ? ' on' : ''), onclick: () => { ui.tab = id; render(); },
     }, label))));
@@ -181,6 +182,7 @@ function setupTab() {
       h('h2', {}, 'Import your save'),
       h('p', {}, 'Bring in your account and stat build from the Arch optimizer, or an Arch Planner code from another device.'),
       importBox()),
+    syncCard(),
     h('section', { class: 'card' },
       h('h2', {}, 'Or start from scratch'),
       h('p', { class: 'muted' }, 'Enter your levels and upgrades by hand on the Account tab.'),
@@ -2085,8 +2087,9 @@ function settingsTab() {
     (dd) => { dd.settings[key] = +e.target.value; }, { quiet: true }) },
   opts.map((n) => h('option', { value: n, selected: d.settings[key] === n }, fmt(n))));
   return [
+    syncCard(),
     h('section', { class: 'card' }, h('h2', {}, 'Move to another device'),
-      h('p', { class: 'muted small' }, 'Make a code, copy it (into a note or Google Doc), then paste it on the other device under Import.'),
+      h('p', { class: 'muted small' }, 'Without sync, or as a backup: make a code, copy it (into a note or Google Doc), then paste it on the other device under Import.'),
       h('button', { onclick: async () => { out.value = await makeCode(store.data); copyBtn.disabled = false; } }, 'Make code'),
       out, copyBtn),
     h('section', { class: 'card' }, h('h2', {}, 'Import'), importBox()),
@@ -2103,9 +2106,10 @@ function settingsTab() {
     h('section', { class: 'card' }, h('h2', {}, 'Reset'),
       h('p', { class: 'muted small' }, 'Deletes the account and builds saved on this device. Make a code first if you want a backup.'),
       h('button', { class: 'secondary danger', onclick: async () => {
-        const ok = await dialog('Delete everything?', h('p', {}, 'Your account and all builds on this device will be deleted. You can undo right after, until you close the page.'),
+        const ok = await dialog('Delete everything?', h('p', {}, 'Your account and all builds on this device will be deleted. You can undo right after, until you close the page.'
+          + (syncOn() ? ' This also turns off sync on this device. The online copy and your other devices aren’t changed.' : '')),
           [{ label: 'Cancel', value: '' }, { label: 'Delete', value: 'ok', primary: true }]);
-        if (ok === 'ok') { store.replaceAll('Reset all data', store.freshData()); ui.tab = 'setup'; toast('Reset all data'); }
+        if (ok === 'ok') { disconnect(); store.replaceAll('Reset all data', store.freshData()); ui.tab = 'setup'; toast('Reset all data'); }
       } }, 'Delete all data')),
   ];
 }
@@ -2121,7 +2125,7 @@ function helpTab() {
       h('h3', {}, 'Not modeled'),
       h('p', {}, 'Manual crosshair taps. Also, the engine ignores Lynx Star, Kromak Statue, gilded W4 statues, World Quest 22 and Divine Challenges 14 and 17; if you have those, real rates are a bit higher.'),
       h('h3', {}, 'Privacy'),
-      h('p', {}, 'Everything is saved in this browser only. Nothing is sent anywhere.')),
+      h('p', {}, 'Everything is saved in this browser. If you turn on sync, a copy is also saved to your own Google script, and nowhere else.')),
     h('section', { class: 'card prose' }, h('h2', {}, 'Credit'),
       h('p', {}, 'The simulation engine is from ',
         h('a', { href: 'https://github.com/lobogrande/IoM-Arch-Optimizer-Web', target: '_blank', rel: 'noopener' }, 'IoM Arch Optimizer'),
@@ -2172,6 +2176,7 @@ store.subscribe(() => {
   renderQueued = true;
   setTimeout(() => { renderQueued = false; render(); }, 0);
 });
+startSync({ h, put, dialog, toast, render, openSettings: () => { ui.tab = 'settings'; render(); } });
 render();
 startUpdates({
   isBusy: () => !!(planState.running || optBusy() || rank.running || followUi.running),

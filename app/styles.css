@@ -370,3 +370,13 @@ label.check.muted { opacity: .55; }
 .card-head-row { margin-bottom: 2px; }
 .card-row .field { margin: 0; }
 .card-row select { padding-left: 4px; padding-right: 2px; }
+
+/* Sync */
+.title-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.sync-chip { width: auto; margin: 0; padding: 4px 10px; border-radius: 999px; font-size: .8rem; white-space: nowrap;
+  background: var(--card); color: var(--muted); border: 1px solid var(--line); }
+.sync-chip.ok { color: var(--ok); }
+.sync-chip.bad { background: var(--warn-bg); color: var(--warn-fg); border-color: transparent; }
+.sync-chip[hidden] { display: none; }
+.sync-pick { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.sync-pick th, .sync-pick td { text-align: left; vertical-align: top; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }

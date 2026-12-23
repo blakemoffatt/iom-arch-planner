@@ -4,7 +4,8 @@ import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps, ne
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
-import { syncUrl } from '../src/sync.js';
+import { syncUrl, syncAddress, setupLink } from '../src/sync.js';
+import { Syncer } from '../src/syncer.js';
 import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
@@ -430,6 +431,102 @@ await test('Sync script: saves in parts, refuses an out-of-date save, keeps 5 co
       && syncUrl(' https://script.google.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec?x=1 ') === 'https://script.google.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec'
       && syncUrl('https://example.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec') === null,
     detail: `revision ${now.rev}, ${now.copies.length} copies, ${kv.size} stored values` };
+});
+
+/** A pretend script and devices, following the same rules as tools/sync-script.gs. */
+function pretendSync() {
+  const cloud = { rev: 0, data: null, online: true, loseAnswer: false, beforeSave: null };
+  const look = () => ({ ok: true, rev: cloud.rev, data: cloud.data, device: cloud.device });
+  const put = ({ data, base, device }) => {
+    if (base !== cloud.rev) return { ...look(), ok: false, conflict: true };
+    Object.assign(cloud, { rev: cloud.rev + 1, data, device });
+    return { ok: true, rev: cloud.rev };
+  };
+  const api = {
+    load: async () => { if (!cloud.online) throw new TypeError('offline'); return look(); },
+    save: async (url, req) => {
+      const hook = cloud.beforeSave; cloud.beforeSave = null;
+      if (hook) await hook();
+      const res = put(req);
+      if (cloud.loseAnswer) { cloud.loseAnswer = false; throw new TypeError('lost'); }
+      return res;
+    },
+    saveOnLeave: (url, req) => { put(req); return true; },
+  };
+  const upgrade = (d) => ({ extra: 0, ...d });
+  const device = (name, level, theme = 'dark') => {
+    const d = { data: { app: 'arch-planner', version: 1, extra: 0, account: level ? { arch_level: level } : null, builds: [], settings: { theme } }, busy: false };
+    const start = (state) => new Syncer({ api, state, persist: (s) => { d.saved = JSON.stringify(s); }, get: () => d.data, upgrade,
+      apply: (next) => { d.data = next; }, canApply: () => !d.busy, version: 1, device: name });
+    d.sync = start({ url: 'x', rev: null });
+    d.set = (n) => { d.data = { ...d.data, account: { arch_level: n } }; };
+    d.level = () => d.data.account && d.data.account.arch_level;
+    d.reopen = () => { d.sync.stop(); d.sync = start(JSON.parse(d.saved)); };
+    return d;
+  };
+  return { cloud, device };
+}
+const expect = (ok, what) => { if (!ok) throw new Error(what); };
+
+await test('Sync: two devices follow each other, and each keeps its own theme', async () => {
+  const { cloud, device } = pretendSync();
+  const pc = device('PC', 30), phone = device('Phone', null, 'light');
+  await pc.sync.sync(); await phone.sync.sync();
+  expect(phone.level() === 30 && phone.data.settings.theme === 'light', 'empty phone loads the PC’s data');
+  phone.set(31); await phone.sync.sync(); await pc.sync.sync();
+  expect(pc.level() === 31 && pc.data.settings.theme === 'dark', 'PC loads the phone’s change');
+  const rev = cloud.rev;
+  pc.data = { ...pc.data, settings: { theme: 'light' } };
+  await pc.sync.sync(); await phone.sync.sync(); await pc.sync.sync();
+  expect(cloud.rev === rev, 'nothing changed, nothing saved');
+  phone.reopen(); phone.set(32); await phone.sync.sync();
+  expect(cloud.rev === rev + 1 && phone.sync.status === 'synced', 'still in step after reopening');
+});
+await test('Sync: changes on both devices wait for a choice, and nothing is overwritten', async () => {
+  const { cloud, device } = pretendSync();
+  const pc = device('PC', 30), phone = device('Phone', 20);
+  await pc.sync.sync(); await phone.sync.sync();
+  expect(phone.sync.status === 'conflict' && phone.level() === 20 && cloud.rev === 1, 'first connection with different data asks');
+  await phone.sync.sync({ use: 'online', rev: 1 });
+  expect(phone.level() === 30 && phone.sync.status === 'synced', 'online copy chosen');
+  pc.set(31); phone.set(40); await pc.sync.sync(); await phone.sync.sync();
+  expect(phone.sync.status === 'conflict' && phone.level() === 40 && cloud.rev === 2, 'both changed asks');
+  pc.set(33); await pc.sync.sync();
+  await phone.sync.sync({ use: 'mine', rev: 2 });
+  expect(phone.sync.status === 'conflict' && phone.sync.detail.rev === 3 && cloud.rev === 3, 'a choice about an older copy asks again');
+  await phone.sync.sync({ use: 'mine', rev: 3 }); await pc.sync.sync();
+  expect(pc.level() === 40, 'this device’s copy chosen');
+  phone.set(41);
+  cloud.beforeSave = async () => { pc.set(50); await pc.sync.sync(); };
+  await phone.sync.sync();
+  expect(phone.sync.status === 'conflict' && phone.level() === 41 && cloud.rev === 5, 'a save landing in between asks');
+});
+await test('Sync: closing the app, lost answers, being offline and new releases', async () => {
+  const { cloud, device } = pretendSync();
+  const pc = device('PC', 30), phone = device('Phone', null);
+  await pc.sync.sync(); await phone.sync.sync();
+  phone.set(31); await phone.sync.touched();
+  expect(phone.sync.leave() && cloud.rev === 2, 'saved while closing');
+  phone.reopen(); phone.set(32); await phone.sync.sync();
+  expect(phone.sync.status === 'synced' && cloud.rev === 3, 'its own closing save isn’t a conflict');
+  cloud.loseAnswer = true; phone.set(33); await phone.sync.sync();
+  expect(phone.sync.status === 'offline' && cloud.rev === 4, 'answer lost');
+  phone.set(34); await phone.sync.sync();
+  expect(phone.sync.status === 'synced' && cloud.rev === 5, 'carries on after a lost answer');
+  cloud.online = false; pc.set(30); await pc.sync.sync();
+  expect(pc.sync.status === 'offline' && pc.level() === 30, 'offline keeps the data');
+  cloud.online = true; pc.busy = true; await pc.sync.sync();
+  expect(pc.sync.status === 'waiting' && pc.level() === 30, 'waits while editing');
+  pc.busy = false; await pc.sync.sync();
+  expect(pc.level() === 34, 'then loads');
+  const old = JSON.parse(phone.saved), base = JSON.parse(old.base);
+  delete base.extra; phone.saved = JSON.stringify({ ...old, base: JSON.stringify(base) });
+  phone.reopen();
+  expect(!phone.sync.dirty(), 'fields added by a release aren’t changes');
+  phone.data = { ...phone.data, account: null }; await phone.sync.sync();
+  expect(cloud.rev === 5, 'an empty device never replaces the online copy');
+  const url = 'https://script.google.com/macros/s/AKfycbxxxxxxxxxxxxxxxxxxxx/exec';
+  expect(syncAddress(setupLink(url, 'https://a.example/app/#x')) === url && syncAddress(url) === url && syncAddress('https://a.example/#sync=short') === null, 'setup link');
 });
 
 // ---- codes ----

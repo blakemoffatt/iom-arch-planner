@@ -18,6 +18,8 @@ their license and the upstream commit in `vendor/arch/VERSION`.
 - `vendor/arch/`: the upstream engine (`engine.wasm`, `wasm_state_codec.js`, `game_data.js`).
 - `test/`: test page checking the app against the Python engine (open `/test/`).
 - `bench/`: engine benchmark (accuracy check, speed per worker count).
+- `sync-test/`: setup steps and a check for optional sync through your own Google Apps Script
+  (`tools/sync-script.gs`). The rules are in `src/syncer.js`, the app side in `app/syncing.js`.
 - `tools/`: desktop-only Python scripts, not part of the site.
 
 ## Running locally
