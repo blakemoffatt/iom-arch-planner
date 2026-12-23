@@ -25,7 +25,7 @@ export function snapKey(account, build) {
 export function newFollow(account, build, plan, { horizon, level }) {
   const strip = (s) => ({
     t: s.t, type: s.type, id: s.id, name: s.name, from: s.from, to: s.to, cost: s.cost, level: s.level,
-    stat: s.stat, fx: s.fx || null, gain: s.gain, relative: s.relative,
+    ...(s.type === 'switch' ? { buildId: s.buildId, build: s.build } : {}), stat: s.stat, fx: s.fx || null, gain: s.gain, relative: s.relative,
     after: s.after ? { level: s.after.level, exp: s.after.exp, holdings: pick(s.after.holdings) } : null,
   });
   const now = new Date().toISOString();
@@ -137,5 +137,6 @@ export function sameStep(a, b) {
   if (a.type !== b.type) return false;
   if (a.type === 'buy') return a.id === b.id && a.to === b.to;
   if (a.type === 'level') return a.level === b.level;
+  if (a.type === 'switch') return a.buildId === b.buildId;
   return a.stat === b.stat;
 }

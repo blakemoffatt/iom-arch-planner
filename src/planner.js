@@ -37,8 +37,13 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
  */
 export async function plan(pool, account, build, goal, {
   bank, purchases = true, rateSeeds = RATE_SEEDS, maxSeeds, onProgress = null,
-  stop = null, horizon = bank,
+  stop = null, horizon = bank, tools = null,
 } = {}) {
+  // tools: { upgrades(acc, build, { currency, peek }) → rows, points(acc, build) → rows, rates(state) }
+  // replaces how upgrades are ranked (default: by this build's own goal) and lets a search reuse results.
+  const rankUpgrades = tools ? tools.upgrades : async (x, y, o) => (await rank(pool, x, y, goal, { maxSeeds, stats: false, lookahead: false, ...o })).rows;
+  const rankPoints = tools ? tools.points : async (x, y) => (await rank(pool, x, y, goal, { maxSeeds, upgrades: false, lookahead: false })).rows;
+  const measure = tools ? tools.rates : (state) => ratesOf(pool, state, rateSeeds, target);
   // stop: { level: L } or { frag: 'rare', amount: N } (earned since now). With a stop, planning goes on
   // past the bank (up to `horizon` seconds) until the target is reached; `atBank` keeps the totals at
   // the end of the bank, and `reachedAt` is when the target came (null if not within the horizon).
@@ -54,6 +59,7 @@ export async function plan(pool, account, build, goal, {
   const target = goalMetric(goal, acc).floor ?? (acc.current_max_floor | 0) + 1;
   const progress = (msg) => onProgress && onProgress(msg, until > 0 ? Math.min(1, t / until) : 0);
   let atBank = null, reachedAt = null;
+  let firstRows = null, lastRows = null;   // rankings at the start and the latest one
   let rows = null, spent = null;   // last upgrade ranking, and the currency spent since
   let peek = null;   // upgrades the next max stage unlocks that would beat what's open now
   // What the plan expects you to have right after a step (for following a plan step by step).
@@ -64,14 +70,13 @@ export async function plan(pool, account, build, goal, {
   // Points the build hasn't placed (e.g. a build made before a level-up): place them first.
   for (let k = unassigned(acc, b); k > 0; k--) {
     progress('Placing unplaced stat points…');
-    const st = await rank(pool, acc, b, goal, { maxSeeds, upgrades: false, lookahead: false });
-    const pick = st.rows.slice().sort((x, y) => y.gain - x.gain)[0];
+    const pick = (await rankPoints(acc, b)).slice().sort((x, y) => y.gain - x.gain)[0];
     if (!pick) break;
     b.stats[pick.stat] += 1;
     steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain, fx: pick.fx, after: after() });
   }
 
-  let r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
+  let r = await measure(engineState(acc, b.stats));
   const start = { ...r, level: acc.arch_level };
 
   const reachedLevel = () => {
@@ -93,7 +98,7 @@ export async function plan(pool, account, build, goal, {
       // currency just spent (other gains barely move between single purchases).
       if (!rows) {
         progress(`Ranking upgrades (step ${steps.length + 1})…`);
-        rows = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false, peek: peek === null })).rows;
+        rows = await rankUpgrades(acc, b, { peek: peek === null });
         if (peek === null) {
           // The first ranking also measures the next stage's upgrades: note any that beat the best
           // open upgrade in their currency, then drop them (they can't be bought).
@@ -105,10 +110,12 @@ export async function plan(pool, account, build, goal, {
         }
       } else if (spent) {
         progress(`Re-ranking ${spent} upgrades (step ${steps.length + 1})…`);
-        const fresh = (await rank(pool, acc, b, goal, { maxSeeds, stats: false, lookahead: false, currency: spent })).rows;
+        const fresh = await rankUpgrades(acc, b, { currency: spent });
         rows = [...rows.filter((x) => x.cost.currency !== spent), ...fresh];
       }
       spent = null;
+      lastRows = rows;
+      firstRows ||= rows;
       const ranked = { rows };
       // Skip clear-but-tiny gains: under 1/4 of the best gain per unit in that currency
       // (affordable or not). Saving up beats spending on them.
@@ -154,8 +161,7 @@ export async function plan(pool, account, build, goal, {
       acc.arch_level += 1;
       rows = null;   // new stats change every gain: re-rank everything next
       progress(`Level ${acc.arch_level}: choosing a stat…`);
-      const st = await rank(pool, acc, b, goal, { maxSeeds, upgrades: false, lookahead: false });
-      const pick = st.rows.slice().sort((x, y) => y.gain - x.gain)[0];
+      const pick = (await rankPoints(acc, b)).slice().sort((x, y) => y.gain - x.gain)[0];
       if (pick) b.stats[pick.stat] += 1;
       steps.push({ t, type: 'level', level: acc.arch_level, stat: pick ? pick.stat : null,
         gain: pick ? pick.gain : 0, half95: pick ? pick.half95 : 0, relative: pick ? pick.relative : true,
@@ -172,7 +178,7 @@ export async function plan(pool, account, build, goal, {
     }
     reachedLevel();
     progress(`Simulating the new build (step ${steps.length + 1})…`);
-    r = await ratesOf(pool, engineState(acc, b.stats), rateSeeds, target);
+    r = await measure(engineState(acc, b.stats));
   }
 
   const need = Math.max(0, expToNext(acc.arch_level) - exp);
@@ -180,7 +186,7 @@ export async function plan(pool, account, build, goal, {
   return {
     atBank, reachedAt, stop,
     goal, bank, purchases, target,
-    steps, earned, start, peek: peek || [],
+    steps, earned, start, peek: peek || [], firstRows, lastRows,
     end: { t, level: acc.arch_level, exp, holdings: hold, stats: b.stats, upgrade_levels: acc.upgrade_levels, rates: r },
     nextLevelAt: r.xp > 0 ? t + need / r.xp : Infinity,
     ms: performance.now() - started,

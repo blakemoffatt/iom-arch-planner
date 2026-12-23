@@ -380,3 +380,16 @@ label.check.muted { opacity: .55; }
 .sync-chip[hidden] { display: none; }
 .sync-pick { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .sync-pick th, .sync-pick td { text-align: left; vertical-align: top; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+
+/* Plan: one recommendation, then the paths behind it */
+.target-kicker { margin: 0 !important; }
+.card h2.target-title { font-size: 1.3rem; margin: 0 0 4px; }
+.path-table tbody { cursor: pointer; }
+.path-table td.num, .path-table th.num { text-align: right; }
+.path-table th.num { font-size: .75rem; color: var(--muted); }
+.path-table .path-head td { border-bottom: 0; padding: 9px 6px 0 10px; }
+.path-table tbody.best td { background: var(--ok-soft); }
+.path-table tbody.chosen { box-shadow: inset 3px 0 0 var(--accent); }
+.path-table tbody.chosen td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.path-table .path-pick { padding: 0; text-align: left; font-weight: 700; }
+.path-table td.strong { font-weight: 700; }

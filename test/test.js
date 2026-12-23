@@ -10,7 +10,7 @@ import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
-import { nextTarget } from '../src/target.js';
+import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
 import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey } from '../src/follow.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
@@ -242,20 +242,44 @@ await test('Planner places a build\'s unplaced points first', async () => {
   return { ok: pts.length === 1 && used === statBudget(a) && pts[0].t === 0,
     detail: `took 1 from ${s0}, placed it in ${pts[0] && pts[0].stat}` };
 });
-await test('Next target: same stretch for each build, valued as % EXP and % Rare', async () => {
-  const a = { ...imported.lvl30_exp.account, holdings: { ...imported.lvl30_exp.account.holdings, rare: 8 } };
-  const builds = [{ id: 'e', name: 'EXP', goal: 'exp', stats: imported.lvl30_exp.stats },
-    { id: 'r', name: 'Rare', goal: 'rare', stats: imported.lvl30_rare.stats }];
-  const t0 = performance.now();
-  const res = await nextTarget(pool, a, builds, { bank: 40000, rateSeeds: 10000, maxSeeds: 10000 });
-  const ms = performance.now() - t0;
-  const [e, r] = res.options;
-  const fast = Math.min(...Object.values(res.toLevel).filter((x) => x != null));
-  return { ok: Math.abs(res.horizon - fast) < 1 && e.leveled && !r.leveled && r.levelPart > 0
-      && res.best.rare === 'r' && r.value.rare > e.value.rare && e.value.xp > 0 && r.value.xp > 0
-      && res.best.epic != null && Number.isFinite(e.value.epic) && Number.isFinite(r.value.epic),
-    detail: `${(ms / 1000).toFixed(1)} s; stretch ${Math.round(res.horizon)} s; EXP build ${(e.value.xp * 100).toFixed(1)}% EXP / ${(e.value.rare * 100).toFixed(1)}% Rare; `
-      + `Rare build ${(r.levelPart * 100).toFixed(0)}% of a level, ${(r.value.xp * 100).toFixed(1)}% EXP / ${(r.value.rare * 100).toFixed(1)}% Rare` };
+const planBuilds2 = [{ id: 'e', name: 'EXP', goal: 'exp', stats: imported.lvl30_exp.stats },
+  { id: 'r', name: 'Rare', goal: 'rare', stats: imported.lvl30_rare.stats }];
+const target = (over = {}, opt = {}) => nextTarget(pool, { ...imported.lvl30_exp.account, ...over }, planBuilds2, { bank: 0, rateSeeds: 10000, maxSeeds: 10000, ...opt });
+const must = (ok, what) => { if (!ok) throw new Error(what); };
+await test('Next target: fragment gain decides, levels count through their stat point, switches are tried', async () => {
+  const t0 = performance.now(), res = await target(), ms = performance.now() - t0;
+  const best = res.paths[0], fast = Math.min(...Object.values(res.levelAt));
+  must(Math.abs(res.horizon - fast) < 1 && res.levelAt.e < res.levelAt.r, 'stretch is the fastest build’s level time');
+  must(Math.abs(Object.values(res.weights).reduce((x, y) => x + y, 0) - 1) < 1e-9 && res.weights.rare > res.weights.epic, 'weights add to 1, and barely-earned Epic counts for less');
+  must(res.pointValue > 0 && res.aim === 'frags', 'the stat point is worth something');
+  must(best.legs[0].build.id === 'r' && best.score >= Math.max(...res.paths.filter((x) => x.legs.length === 1).map((x) => x.score)), 'Rare build wins though the EXP build levels sooner');
+  must(res.paths.some((x) => x.legs.length === 2), 'switching was tried');
+  for (const x of res.paths) must(Math.abs(x.plan.end.t - res.horizon - 1) < 1, 'every path covers the stretch');
+  const exp = res.paths.find((x) => x.id === 'e@1');
+  must(exp.leveled && Math.abs(exp.levelValue) < 0.002, 'a level reached is measured, not counted twice');
+  return { ok: true, detail: `${(ms / 1000).toFixed(1)} s, ${res.tried} paths; ${best.id} ${(best.score * 100).toFixed(1)}% vs EXP ${(exp.score * 100).toFixed(1)}%` };
+});
+await test('Next target: a close idol goal means saving, a far one means improving first', async () => {
+  const near = await target({ idol_goals: { apollo: 8 } }, { bank: 10000 });
+  const far = await target({ idol_goals: { minos: 5 }, obelisk_level: 30 }, { bank: 10000 });
+  must(near.aim === 'goal' && near.paths[0].saving && !near.paths[0].plan.steps.some((s) => s.type === 'buy' && s.cost.currency === 'rare'), 'saves Rare for the close goal');
+  must(near.paths.every((x) => near.paths[0].goalAt.avg <= x.goalAt.avg), 'and it’s the quickest');
+  must(far.aim === 'build' && far.goal.far && !far.paths[0].saving, 'improves for the far goal');
+  must(targetOf(near.paths[0], near).kind === 'goal' && targetOf(far.paths[0], far).kind !== 'goal', 'targets');
+  return { ok: true, detail: `close: ${Math.round(near.goal.save)} s, far: ${Math.round(far.goal.save)} s` };
+});
+await test('Switching builds: one plan across both, unplaced points placed after the switch, and followable', async () => {
+  const a = { ...imported.lvl30_exp.account, current_exp: 2500, banked_seconds: 20000 };
+  const ctx = await planContext(pool, a, planBuilds2, { rateSeeds: 10000, maxSeeds: 10000 });
+  const p = await planLegs(ctx, [{ buildId: 'e', seconds: 8000 }, { buildId: 'r', seconds: 12000 }]);
+  const types = p.steps.map((s) => s.type), at = types.indexOf('switch');
+  must(types.indexOf('level') >= 0 && types.indexOf('level') < at && types[at + 1] === 'point', 'level, switch, then the Rare build’s new point');
+  must(p.steps.every((s, i) => !i || s.t >= p.steps[i - 1].t) && Math.abs(p.end.t - 20000) < 1 && p.steps[at].t === 8000, 'times run on across the switch');
+  must(p.end.level === 31 && Object.values(p.stats.r).reduce((x, y) => x + y, 0) === statBudget({ ...a, arch_level: 31 }), 'Rare build ends with every point placed');
+  const f = newFollow(a, planBuilds2[0], p, { horizon: 20000, level: 31 });
+  must(f.steps[at].buildId === 'r' && Math.round(expectedAt(f, at + 1).bank) === 12000, 'Active mode knows the switch');
+  must(sameStep(f.steps[at], p.steps[at]) && !sameStep(f.steps[at], { ...p.steps[at], buildId: 'e' }), 'switch steps compare by build');
+  return { ok: true, detail: types.join(', ') };
 });
 
 // ---- optimizer (step 5) ----
