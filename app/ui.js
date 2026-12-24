@@ -2027,7 +2027,7 @@ function idolsCard(a) {
         h('div', { class: 'grid2 idol-grid' }, list.filter((i) => !open.includes(i)).map((i) => [
           h('div', { class: 'field' }, h('span', {}, i.name), h('span', { class: 'muted tiny' }, idolState(a, i).why)), goalField(a, i)]))) : null);
   }).filter(Boolean);
-  return h('section', { class: 'card' }, h('h2', {}, 'Idols'),
+  return foldCard('acc-idols', '', h('h2', {}, 'Idols'),
     h('p', { class: 'muted small' }, 'How many of each idol you own (crafted or from tokens), and the next craft cost per type as the game shows it. The cost tells the planner how many you’ve crafted.'),
     idolGoalText(a),
     a.obelisk_level == null ? h('p', { class: 'warn small' }, 'Enter your Obelisk level (Progress, above) so idols that need it show as locked.') : null,
@@ -2041,7 +2041,7 @@ function upgradesCard(a) {
     if (lock && !(a.upgrade_levels[id] > 0)) locked.push([id, lock]); else open.push(id);
   }
   const setLvl = (id, v) => setAcc(`${upgradeLabel(id)} level ${v}`, (x) => { x.upgrade_levels[id] = v; });
-  return h('section', { class: 'card' }, h('h2', {}, 'Upgrades'),
+  return foldCard('acc-upgrades', '', h('h2', {}, 'Upgrades'),
     h('p', { class: 'muted small' }, 'Your current levels. Changing them here doesn’t touch your fragments.'),
     h('div', { class: 'upgrades' }, open.map((id) => {
       const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
