@@ -923,9 +923,12 @@ const PLAN_SEEDS = 10000;
 /** The rates the Plan values options on (at least one), and the builds it plans. */
 const planKeys = (d) => { const k = PLAN_KEYS.filter((x) => (d.settings.planFor || ['com', 'rare', 'epic']).includes(x)); return k.length ? k : ['rare']; };
 const planBuilds = (d) => { const bs = d.builds.filter((b) => !b.noPlan); return bs.length ? bs : d.builds.slice(0, 1); };
+/** The idol goal counts unless it's unticked; then the Plan works as if none were set. */
+const planIdols = (d) => d.settings.planIdols !== false;
+const planGoals = (a, d) => (planIdols(d) ? a.idol_goals : {});
 const planKey = (a, d) => [planBuilds(d).map((b) => `${b.id}:${b.goal}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
   planKeys(d).join('+'), a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
-  a.current_max_floor, JSON.stringify([a.idol_goals, a.idols, a.idol_costs, a.obelisk_level])].join('|');
+  a.current_max_floor, JSON.stringify([planGoals(a, d), a.idols, a.idol_costs, a.obelisk_level])].join('|');
 
 async function runPaths(key, a, d) {
   planState.running = key; planState.error = null; planState.progress = 'Starting…'; planState.frac = 0;
@@ -939,7 +942,7 @@ async function runPaths(key, a, d) {
   };
   const t0 = performance.now();
   try {
-    const result = await nextTarget(getPool(), a, planBuilds(d), {
+    const result = await nextTarget(getPool(), { ...a, idol_goals: planGoals(a, d) }, planBuilds(d), {
       bank: a.banked_seconds, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS, onProgress, keys: planKeys(d) });
     if (planState.running !== key) return;
     result.ms = performance.now() - t0;
@@ -1176,7 +1179,10 @@ function planTab() {
     h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
     h('div', { class: 'field' }, h('span', {}, 'What counts'),
-      h('div', { class: 'checks' }, PLAN_KEYS.map((k) => h('label', { class: 'check' },
+      h('div', { class: 'checks' }, idolGoals(a).length ? h('label', { class: 'check' },
+        h('input', { type: 'checkbox', checked: planIdols(d),
+          onchange: (e) => change(`Idol Goal: ${e.target.checked ? 'in' : 'left out of'} the Plan`, (dd) => { dd.settings.planIdols = e.target.checked; }, { quiet: true }) }), 'Idol Goal') : null,
+      PLAN_KEYS.map((k) => h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: keys.includes(k), disabled: keys.length === 1 && keys.includes(k),
           onchange: (e) => setKey(k, e.target.checked) }), KEY_LABEL[k])))),
     d.builds.length > 1 ? h('div', { class: 'field' }, h('span', {}, 'Builds to plan'),
@@ -1198,7 +1204,8 @@ function planTab() {
         h('button', { class: 'secondary small-btn', onclick: () => { runPaths(key, a, d); render(); } }, planState.error ? 'Try again' : 'Re-check'))
           : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Plan is out of date.' : 'Plan the next target.'),
             h('button', { class: 'small-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update plan' : 'Plan')));
-  if (!res) { out.push(idolGoalCard(a)); return out; }
+  const goalCard = planIdols(d) ? idolGoalCard(a) : null;
+  if (!res) { out.push(goalCard); return out; }
 
   const cls = 'card' + (fresh ? '' : ' stale');
   const best = res.paths[0];
@@ -1255,7 +1262,7 @@ function planTab() {
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `A level counts only for its stat point (part of a level counts as that part), and fragments you haven’t spent count towards the next upgrade. So Overall isn’t just the columns added up.`),
       h('p', { class: 'small' }, 'An idol goal comes first when it’s within about 3 levels’ time. If it’s further away, the plan improves fragment gain first.'),
       h('p', { class: 'small' }, `Measured on the build that earns the most of each: ${res.keys.map((k) => `${KEY_LABEL[k]} on ${res.valuers[k].name}`).join(', ')}.`))) : null;
-  out.push(paths, timeline, idolGoalCard(a));
+  out.push(paths, timeline, goalCard);
   return out;
 }
 
