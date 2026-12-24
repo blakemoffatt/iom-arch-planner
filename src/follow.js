@@ -25,7 +25,8 @@ export function snapKey(account, build) {
 export function newFollow(account, build, plan, { horizon, level }) {
   const strip = (s) => ({
     t: s.t, type: s.type, id: s.id, name: s.name, from: s.from, to: s.to, cost: s.cost, level: s.level,
-    ...(s.type === 'switch' ? { buildId: s.buildId, build: s.build } : {}), stat: s.stat, fx: s.fx || null, gain: s.gain, relative: s.relative,
+    ...(s.type === 'switch' ? { buildId: s.buildId, build: s.build } : {}), stat: s.stat, fx: s.fx || null,
+    ...(s.type === 'craft' ? { idol: s.idol, n: s.n, n0: s.n0, odds: s.odds, left: s.after.holdings[s.idol] } : {}), gain: s.gain, relative: s.relative,
     after: s.after ? { level: s.after.level, exp: s.after.exp, holdings: pick(s.after.holdings) } : null,
   });
   const now = new Date().toISOString();
@@ -73,7 +74,7 @@ export function points(f) {
     gross: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, holdings[k] + spent[k]])), spent: { ...spent },
   });
   for (const s of f.steps) {
-    if (s.type === 'buy' && s.cost && s.cost.currency in spent) spent[s.cost.currency] += s.cost.amount;
+    if ((s.type === 'buy' || s.type === 'craft') && s.cost && s.cost.currency in spent) spent[s.cost.currency] += s.cost.amount;
     const a = s.after || { level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
     out.push(at(s.t, a.level, a.exp, a.holdings));
   }
@@ -163,5 +164,6 @@ export function sameStep(a, b) {
   if (a.type === 'buy') return a.id === b.id && a.to === b.to;
   if (a.type === 'level') return a.level === b.level;
   if (a.type === 'switch') return a.buildId === b.buildId;
+  if (a.type === 'craft') return a.idol === b.idol && a.n0 === b.n0;
   return a.stat === b.stat;
 }

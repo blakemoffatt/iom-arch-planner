@@ -13,6 +13,7 @@ import { compareBuilds } from '../src/compare.js';
 import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
 import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft } from '../src/follow.js';
+import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
@@ -353,6 +354,39 @@ await test('Optimizer from the imported EXP build (goal EXP): improves on it or 
     detail: `${verdict}; effects ${o.effects ? `Rare ${(o.effects.rare.rel * 100).toFixed(2)}%, Common ${(o.effects.com.rel * 100).toFixed(2)}%` : '–'}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
 });
 
+await test('Crafting on the way: crafts come when affordable, stop at the goal’s average, and add up', () => {
+  // 7 Rare idols (2 crafted): the next cost 1.21, 1.33, 1.46, 1.61 …; Iris unlocks at 10.
+  const a = { arch_level: 30, current_exp: 0, obelisk_level: 34, external_levels: {}, banked_seconds: 1000, holdings: { com: 0, rare: 1.3, epic: 0 },
+    upgrade_levels: {}, idols: { apollo: 7 }, idol_costs: { rare: 1.21 }, idol_goals: { apollo: 11 } };
+  const need = openGoals(a)[0].avg;
+  // 0.01 Rare per sec, a Common upgrade at 200 sec; ends when the goal's average has been earned.
+  const T = (need - 1.3) / 0.01, at = (t, com) => ({ level: 30, exp: t / 10, holdings: { com, rare: 1.3 + 0.01 * t, epic: 0 } });
+  const p = { steps: [{ t: 200, type: 'buy', id: 9, from: 1, to: 2, cost: { currency: 'com', amount: 4 }, after: at(200, 0) }],
+    end: { t: T, ...at(T, 5) }, phases: [] };
+  const near = (x, y, e = 0.02) => Math.abs(x - y) < e;
+  const one = addCrafts(a, p, { gap: 0 }), c = one.steps.filter((s) => s.type === 'craft');
+  must(c[0].t === 0 && c.every((s, i) => s.n === 1 && s.n0 === 2 + i), 'the first is affordable now, then one at a time');
+  let sum = 0;
+  for (const s of c) { sum += s.cost.amount; must(s.t === 0 || near(1.3 + 0.01 * s.t, sum), `craft ${s.n0 + 1} comes when ${sum.toFixed(2)} Rare has been earned`); }
+  must(sum <= need + 1e-3 && need - sum < craftCost(2 + c.length), 'they stop at the average the goal takes');
+  must(near(one.end.holdings.rare, need - sum) && near(one.steps.find((s) => s.type === 'buy').after.holdings.rare, 3.3 - c.filter((s) => s.t <= 200).reduce((x, s) => x + s.cost.amount, 0)), 'holdings are what’s left');
+  must(near(craftSpend(a, 'rare', c.length), sum), 'spend matches');
+  must(c[0].odds.of === 1 && c[0].odds.names[0] === 'Apollo' && c[3].odds.of === 2, 'Iris joins the pool after 3');
+  const few = addCrafts(a, p, { gap: T / 4 }).steps.filter((s) => s.type === 'craft');
+  must(few.length < c.length && few.reduce((x, s) => x + s.n, 0) === c.length, 'close ones are one step');
+  must(addCrafts(a, p, { from: 150, gap: 0 }).steps.filter((s) => s.type === 'craft').every((s) => s.t >= 150 - 1e-6), 'none before saving starts');
+  must(addCrafts({ ...a, idol_goals: {} }, p) === p, 'no goal, no crafts');
+  // Followed: on plan right after each craft, with nothing ahead or behind.
+  const f = newFollow(a, planBuilds2[0], one, { horizon: Math.round(T), level: 31 });
+  f.steps.forEach((s, i) => { const E = expectedAt(f, i + 1), v = shown(f, E); must(near(v.holdings.rare, one.steps[i].after.holdings.rare), 'expected Rare'); });
+  const last = f.steps.length, E = expectedAt(f, last), v = shown(f, E);
+  must(near(diffs(f, E, actualPoint(f, v, E.spent)).rare.diff, 0, 1e-6), 'crafts don’t read as a loss');
+  must(sameNext(one.steps, one.steps, sameStep) && !sameNext(one.steps.slice(1), one.steps, sameStep) && !sameNext(one.steps, p.steps, sameStep), 'same way on');
+  const seg = startSnapshot({ ...a, external_levels: {} , ...imported.lvl30_exp.account, holdings: a.holdings }, planBuilds2[0]);
+  const e = finishEntry(seg, imported.lvl30_exp.account, planBuilds2[0], { banked: 0, level: seg.level, exp: seg.exp, holdings: { com: 0, rare: 0.5, epic: 0 }, crafted: { rare: 4 } });
+  must(near(e.earned.rare, 3.2), 'the Log counts what crafts cost as earned');
+  return { ok: true, detail: `${c.length} crafts for ${sum.toFixed(2)} of ${need.toFixed(2)} Rare, ${few.length} steps when grouped` };
+});
 // ---- Active mode (following a plan) ----
 await test('Active mode: expected numbers per step, overshoot reads as on plan, real-time gains are caught', () => {
   const acc = { banked_seconds: 10000, arch_level: 30, current_exp: 100, holdings: { com: 5, rare: 0, epic: 0 }, upgrade_levels: { 9: 21 } };

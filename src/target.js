@@ -24,7 +24,7 @@ export const FRAG_PRIORITIES = ['com', 'rare', 'epic'];
 export const SWITCH_MIN = 0.0075;
 /** An idol goal further off than this many level-ups' time is "far": improve fragment gain first. */
 export const FAR = 3;
-const HORIZON_CAP = 400000;
+export const HORIZON_CAP = 400000;
 /** On the way to an idol goal: what overall gain counts for next to the goal's own fragments, and
  *  the smallest gain worth buying (the other fragments have nothing better to do meanwhile). */
 const SIDE_WEIGHT = 0.1, FOCUS_MIN_GAIN = 0.0002;

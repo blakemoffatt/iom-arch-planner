@@ -48,12 +48,13 @@ export function purchasesSince(snap, account) {
 /**
  * Finishes a tracked bank. end: { banked (seconds left), level, exp, holdings {com, rare, epic} }.
  * Fragments earned = end holdings − start holdings + what the purchases cost (a fragment left
- * unchanged, with nothing spent on it, isn't counted).
+ * unchanged, with nothing spent on it, isn't counted). end.crafted: fragments spent on idols, { rare: N, … }.
  */
 export function finishEntry(snap, account, build, end, note = '') {
   const purchases = purchasesSince(snap, account);
   const spent = { com: 0, rare: 0, epic: 0 };
   for (const p of purchases) if (p.cost && p.cost.currency in spent) spent[p.cost.currency] += p.cost.amount;
+  for (const k in spent) spent[k] += (end.crafted && end.crafted[k]) || 0;
   const earned = { xp: expBetween(snap.level, snap.exp, end.level, end.exp) };
   for (const k of ['com', 'rare', 'epic']) {
     // Unchanged and nothing spent: most likely not updated, so not counted.
