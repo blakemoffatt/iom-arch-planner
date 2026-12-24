@@ -44,7 +44,8 @@ export async function plan(pool, account, build, goal, {
   const rankUpgrades = tools ? tools.upgrades : async (x, y, o) => (await rank(pool, x, y, goal, { maxSeeds, stats: false, lookahead: false, ...o })).rows;
   const rankPoints = tools ? tools.points : async (x, y) => (await rank(pool, x, y, goal, { maxSeeds, upgrades: false, lookahead: false })).rows;
   const measure = tools ? tools.rates : (state) => ratesOf(pool, state, rateSeeds, target);
-  // stop: { level: L } or { frag: 'rare', amount: N } (earned since now). With a stop, planning goes on
+  // stop: { level: L }, { frag: 'rare', amount: N } (earned since now) or { hold: { rare: N, … } }
+  // (held all at once). With a stop, planning goes on
   // past the bank (up to `horizon` seconds) until the target is reached; `atBank` keeps the totals at
   // the end of the bank, and `reachedAt` is when the target came (null if not within the horizon).
   const until = stop ? Math.max(bank, horizon) : bank;
@@ -79,8 +80,10 @@ export async function plan(pool, account, build, goal, {
   let r = await measure(engineState(acc, b.stats));
   const start = { ...r, level: acc.arch_level };
 
+  const holds = () => Object.entries(stop.hold).every(([k, n]) => (hold[k] || 0) >= n - 1e-6);
   const reachedLevel = () => {
     if (stop && stop.level && reachedAt === null && acc.arch_level >= stop.level) reachedAt = t;
+    if (stop && stop.hold && reachedAt === null && holds()) reachedAt = t;
   };
   reachedLevel();
   // Plan to the end of the bank, and past it until the target is reached.
@@ -143,8 +146,10 @@ export async function plan(pool, account, build, goal, {
 
     // Stop points that aren't events: the end of the bank, and a fragment target.
     const tBank = !atBank && bank > t ? bank - t : Infinity;
-    const tFrag = stop && stop.frag && reachedAt === null
-      ? (r.frag[stop.frag] > 0 ? Math.max(0, stop.amount - earned[stop.frag]) / r.frag[stop.frag] : Infinity) : Infinity;
+    const wait = (left, perSec) => (left <= 0 ? 0 : perSec > 0 ? left / perSec : Infinity);
+    const tFrag = !stop || reachedAt !== null ? Infinity
+      : stop.frag ? wait(stop.amount - earned[stop.frag], r.frag[stop.frag])
+        : stop.hold ? Math.max(0, ...Object.entries(stop.hold).map(([k, n]) => wait(n - (hold[k] || 0), r.frag[k] || 0))) : Infinity;
     const dt = Math.min(left, tLevel, buy ? buy.wait : Infinity, tBank, tFrag);
     // Earn for dt seconds.
     exp += r.xp * dt;

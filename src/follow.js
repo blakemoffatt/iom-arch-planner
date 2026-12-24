@@ -39,6 +39,31 @@ export function newFollow(account, build, plan, { horizon, level }) {
   };
 }
 
+/**
+ * A follow cut short at `t` seconds: when a plan runs past the end of the bank, you follow it to
+ * there and plan again. Rates are steady between steps, so the end is on the line between them.
+ */
+export function cutAt(f, t) {
+  if (f.end.t <= t) return f;
+  const n = f.steps.filter((s) => s.t <= t).length;
+  const { level, exp, holdings } = shown(f, expectedAt(f, n, t));
+  return { ...f, horizon: Math.round(t), steps: f.steps.slice(0, n), end: { t, level, exp, holdings } };
+}
+
+/**
+ * The legs still to come after `used` seconds, for planning the rest of the same path:
+ * [{ buildId, seconds, avoid }], starting with the build you're on. phases: the path's legs,
+ * [{ buildId, from, to, avoid }]; switched: how many of its build changes you've made.
+ */
+export function legsLeft(phases, used, switched) {
+  let i = 0;
+  for (let n = switched; n > 0 && i < phases.length - 1; i++) if (phases[i + 1].buildId !== phases[i].buildId) n--;
+  const rest = phases.slice(i);
+  const left = rest.map((x, k) => ({ buildId: x.buildId, avoid: x.avoid || [], seconds: Math.max(0, x.to - Math.max(used, k ? x.from : 0)) }));
+  // Keep the build you're on first even when its time is up: the switch is still to be made.
+  return left.filter((x, k) => x.seconds > 0 || (k === 0 && left[1] && left[1].buildId !== x.buildId));
+}
+
 /** Expected positions: index 0 is the start, i + 1 is right after step i, and the last is the end. */
 export function points(f) {
   const out = [{ t: 0, xpTot: 0, gross: { ...f.base.holdings }, spent: pick({}) }];

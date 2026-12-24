@@ -12,7 +12,7 @@ import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
-import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey } from '../src/follow.js';
+import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft } from '../src/follow.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
 
@@ -263,10 +263,36 @@ await test('Next target: a close idol goal means saving, a far one means improvi
   const near = await target({ idol_goals: { apollo: 8 } }, { bank: 10000 });
   const far = await target({ idol_goals: { minos: 5 }, obelisk_level: 30 }, { bank: 10000 });
   must(near.aim === 'goal' && near.paths[0].saving && !near.paths[0].plan.steps.some((s) => s.type === 'buy' && s.cost.currency === 'rare'), 'saves Rare for the close goal');
-  must(near.paths.every((x) => near.paths[0].goalAt.avg <= x.goalAt.avg), 'and it’s the quickest');
+  const top = near.paths[0], need = near.goal.goals[0].avg;
+  must(near.paths.every((x) => top.goalAt.avg <= x.goalAt.avg * 1.0076), 'and it’s the quickest (a switch needs 0.75%)');
+  for (const x of near.paths) must(x.toGoal && Math.abs(x.plan.end.t - x.goalAt.avg) < 1 && Math.abs(x.legs[x.legs.length - 1].to - x.goalAt.avg) < 1 && x.plan.end.holdings.rare >= need - 0.001, `${x.id} runs right to the goal, past the bank`);
+  must(top.goalAt.avg > 10000 && new Set(near.paths.map((x) => x.legs.map((l) => l.build.id).join() + x.saving)).size === near.paths.length, 'no path listed twice');
   must(far.aim === 'build' && far.goal.far && !far.paths[0].saving, 'improves for the far goal');
   must(targetOf(near.paths[0], near).kind === 'goal' && targetOf(far.paths[0], far).kind !== 'goal', 'targets');
   return { ok: true, detail: `close: ${Math.round(near.goal.save)} s, far: ${Math.round(far.goal.save)} s` };
+});
+await test('Idol goal further than the next level: planned to the end, with the level-up and its point', async () => {
+  const res = await target({ idol_goals: { apollo: 14 } }), save = res.paths.find((x) => x.saving), buy = res.paths.find((x) => !x.saving);
+  must(res.aim === 'goal' && res.goal.save > res.horizon, `goal (${Math.round(res.goal.save)}) is past the next level (${Math.round(res.horizon)})`);
+  must(save.leveled && save.plan.steps.some((s) => s.type === 'level' && s.stat && s.t > res.horizon && s.t < save.goalAt.avg), 'saving path levels up on the way');
+  must(save.goalAt.avg <= res.goal.save * 1.01, 'which doesn’t make it slower');
+  must(buy, 'buying first is compared');
+  const last = buy.phases[buy.phases.length - 1];
+  must(last.avoid.includes('rare') && !buy.plan.steps.some((s) => s.type === 'buy' && s.cost.currency === 'rare' && s.t > last.from), 'and saves after the stretch');
+  return { ok: true, detail: res.paths.map((x) => `${x.legs.map((l) => l.build.id).join('>')}${x.saving ? ' saving' : ''} ${Math.round(x.goalAt.avg)}`).join(', ') };
+});
+await test('Following to an idol goal: cut at the end of the bank, and the rest of the path is kept', () => {
+  const a = { ...imported.lvl30_exp.account, current_exp: 0, banked_seconds: 600, holdings: { com: 0, rare: 0, epic: 0, gems: 0 } };
+  const p = { steps: [{ t: 400, type: 'buy', id: 1, from: 0, to: 1, cost: { currency: 'com', amount: 4 }, after: { level: 30, exp: 800, holdings: { com: 0, rare: 2, epic: 0 } } }],
+    end: { t: 1000, level: 30, exp: 2000, holdings: { com: 6, rare: 5, epic: 0 } } };
+  const f = newFollow(a, planBuilds2[0], p, { horizon: 1000, level: 31 }), c = cutAt(f, 600), near = (x, y) => Math.abs(x - y) < 1e-6;
+  must(c.horizon === 600 && c.steps.length === 1 && near(c.end.exp, 1200) && near(c.end.holdings.com, 2) && near(c.end.holdings.rare, 3), 'numbers at the end of the bank');
+  must(cutAt(f, 300).steps.length === 0 && cutAt(f, 2000) === f, 'steps after it are dropped');
+  const ph = [{ buildId: 'e', from: 0, to: 100, avoid: [] }, { buildId: 'r', from: 100, to: 300, avoid: [] }, { buildId: 'r', from: 300, to: 900, avoid: ['rare'] }];
+  const s = (used, n) => legsLeft(ph, used, n).map((x) => `${x.buildId}${x.seconds}${x.avoid.join()}`).join(' ');
+  must(s(0, 0) === 'e100 r200 r600rare' && s(40, 0) === 'e60 r200 r600rare', 'from the start');
+  must(s(120, 0) === 'e0 r180 r600rare' && s(120, 1) === 'r180 r600rare' && s(500, 1) === 'r400rare', 'late to switch, after it, and once saving');
+  return { ok: true, detail: s(40, 0) };
 });
 await test('Switching builds: one plan across both, unplaced points placed after the switch, and followable', async () => {
   const a = { ...imported.lvl30_exp.account, current_exp: 2500, banked_seconds: 20000 };

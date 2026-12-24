@@ -15,7 +15,7 @@ import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
-import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep } from '../src/follow.js';
+import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft } from '../src/follow.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { startSync, syncCard, syncChip, disconnect, syncOn } from './syncing.js';
@@ -1001,15 +1001,21 @@ const PLAN_KEYS = ['com', 'rare', 'epic', 'floor'];
 const valText = (k, v) => (k === 'floor' ? `${v < 0 ? '−' : '+'}${fmt(Math.abs(v) * 100, 2)} pts` : `${v < 0 ? '−' : '+'}${fmt(Math.abs(v) * 100, 1)}%`);
 
 /** "Rare build, then Exp build" */
-const pathName = (r) => r.legs.map((l) => l.build.name).join(', then ') + (r.saving ? ', saving up' : '');
+const pathName = (r) => r.legs.map((l) => l.build.name).join(', then ') + (r.saving ? ', saving up' : r.toGoal ? ', upgrades first' : '');
 const pathEnd = (r) => r.legs[r.legs.length - 1].to;
 
-/** What to do, in one line. */
+/** When a path to an idol goal stops buying and saves: { t, names } (t 0 = from the start), or null. */
+function savesFrom(r) {
+  const x = r.toGoal && r.phases[r.phases.length - 1];
+  return x && x.avoid.length ? { t: r.saving ? 0 : x.from, names: x.avoid.map((k) => `${CURRENCY_LABELS[k]} Fragments`).join(' and ') } : null;
+}
+
+/** What to do, in a line or two. */
 function pathHow(r) {
-  const [x, y] = r.legs;
-  const run = y ? `Run ${x.build.name} for ${secs(x.to)}, then switch to ${y.build.name} until ${secs(y.to)}.`
-    : `Run ${x.build.name} for ${secs(x.to)}.`;
-  return r.saving ? `${run} Don’t spend the fragments your idols need.` : run;
+  if (pathEnd(r) < 1) return null;
+  const [x, ...more] = r.legs, s = savesFrom(r);
+  const run = `Run ${x.build.name} for ${secs(x.to)}${more.map((y) => `, then switch to ${y.build.name} until ${secs(y.to)}`).join('')}.`;
+  return !s ? run : s.t > 0 ? `${run} Buy upgrades until ${secs(s.t)}, then save your ${s.names}.` : `${run} Save your ${s.names} for the idols.`;
 }
 
 const goalNames = (a, goals) => goals.flatMap((g) => shownIdols(a, g.type)
@@ -1034,15 +1040,18 @@ function whyPath(a, res) {
   const lines = [];
   const goal = res.goal;
   if (res.aim === 'goal') {
-    const next = rest.slice().sort((x, y) => x.goalAt.avg - y.goalAt.avg)[0];
-    lines.push(`Your idol goal is close: saving gets there in about ${secs(best.goalAt.avg)}${next && Number.isFinite(next.goalAt.avg) ? `, against ${secs(next.goalAt.avg)} if you buy upgrades first` : ''}.`);
+    if (best.goalAt.avg < 0.5) return lines;
+    const other = rest.filter((r) => r.saving !== best.saving).sort((x, y) => x.goalAt.avg - y.goalAt.avg)[0];
+    const against = other && Number.isFinite(other.goalAt.avg) ? secs(other.goalAt.avg) : null;
+    lines.push(best.saving ? `Your idol goal is close, and saving is the quickest way there${against ? `: buying upgrades first would take about ${against}` : ''}.`
+      : `Your idol goal is close, and upgrades get you there sooner${against ? ` than saving from the start (about ${against})` : ''}.`);
+    if (a.banked_seconds > 0 && best.goalAt.avg > a.banked_seconds + 1) lines.push(`Your bank covers the first ${secs(a.banked_seconds)}. The rest is real-time play, or your next bank.`);
     return lines;
   }
   if (res.aim === 'build') {
     const at = best.goalAt.avg;
     lines.push(!Number.isFinite(goal.save) && !Number.isFinite(at) ? 'None of your builds earns every fragment your idol goal needs yet, so this improves fragment gain.'
-      : goal.far ? `Your idol goal is far off (about ${secs(goal.save)} if you only saved), so improving fragment gain comes first.`
-        : `Upgrades get you to your idol goal sooner than saving: about ${secs(at)} instead of ${secs(goal.save)}.`);
+      : `Your idol goal is far off (about ${secs(goal.save)} if you only saved), so improving fragment gain comes first.`);
   }
   // The runner-up that's a real alternative: not the same path with a small switch added.
   const next = rest.filter((r) => !r.saving).sort((x, y) => y.score - x.score)[0];
@@ -1116,27 +1125,28 @@ function lockedNote(o) {
 
 /** The best few paths side by side. Tap one to see its timeline. */
 function pathTable(res, chosen) {
-  const goal = !!res.goal;
+  const goal = !!res.goal, toGoal = res.aim === 'goal';
   const best = res.paths[0];
   const show = res.paths.slice(0, 5);
   if (!show.includes(chosen)) show.push(chosen);
   const short = { com: 'Common', rare: 'Rare', epic: 'Epic', floor: 'Stage' };
   const cols = res.keys.length + 2;
   return h('div', { class: 'table-wrap' }, h('table', { class: 'cmp-table path-table' },
-    h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Overall'),
-      res.keys.map((k) => h('th', { class: 'num' }, short[k])), h('th', { class: 'num' }, `Level ${res.level}`))),
+    h('thead', {}, h('tr', {}, h('th', { class: 'num' }, toGoal ? 'Goal in' : 'Overall'),
+      res.keys.map((k) => h('th', { class: 'num' }, short[k])), h('th', { class: 'num' }, toGoal ? 'Level' : `Level ${res.level}`))),
     show.map((r) => h('tbody', { class: (r === best ? 'best ' : '') + (r === chosen ? 'chosen' : ''),
       onclick: () => { planState.chosen = r.id; render(); } },
       h('tr', { class: 'path-head' }, h('td', { colSpan: cols },
         h('button', { type: 'button', class: 'link path-pick', 'aria-pressed': r === chosen ? 'true' : 'false' }, pathName(r)),
         r === best ? h('span', { class: 'chip chip-ok' }, 'Best') : null,
         h('div', { class: 'muted tiny' }, [
-          r.legs.length > 1 ? `Switch at ${secs(r.legs[0].to)}` : null,
-          goal ? (Number.isFinite(r.goalAt.avg) ? `Idol goal in ${secs(r.goalAt.avg)}` : 'Idol goal not earned') : null,
+          r.legs.length > 1 ? `Switch at ${r.legs.slice(0, -1).map((l) => secs(l.to)).join(' and ')}` : null,
+          toGoal && r !== best ? `${secs(r.goalAt.avg - best.goalAt.avg)} slower` : null,
+          goal && !toGoal ? (Number.isFinite(r.goalAt.avg) ? `Idol goal in ${secs(r.goalAt.avg)}` : 'Idol goal not earned') : null,
         ].filter(Boolean).join(' · ')))),
-      h('tr', {}, h('td', { class: 'num strong' }, valText('', r.score)),
+      h('tr', {}, h('td', { class: 'num strong' }, toGoal ? secs(r.goalAt.avg) : valText('', r.score)),
         res.keys.map((k) => h('td', { class: 'num' }, valText(k, r.value[k]))),
-        h('td', { class: 'num' }, r.leveled ? '✓' : `${fmt(r.levelPart * 100)}%`))))));
+        h('td', { class: 'num' }, toGoal ? r.plan.end.level : r.leveled ? '✓' : `${fmt(r.levelPart * 100)}%`))))));
 }
 
 function planTab() {
@@ -1202,34 +1212,45 @@ function planTab() {
   const p = chosen.plan, end = Math.round(pathEnd(chosen));
   let b = d.builds.find((x) => x.id === chosen.legs[0].build.id) || chosen.legs[0].build;
   const first = splitText(b.stats);
-  const rows = p.steps.map((s) => {
+  const mark = (t, title, note) => ({ t, row: () => h('div', { class: 'step-row switch' }, h('div', { class: 'step-t num' }, secs(t)),
+    h('div', { class: 'step-what' }, h('strong', {}, title), h('div', { class: 'muted tiny' }, note)), h('span')) });
+  const saveAt = savesFrom(chosen);
+  // Things to know along the way that aren't steps.
+  const marks = [saveAt && saveAt.t > 0 && saveAt.t < end ? mark(saveAt.t, `Start saving ${saveAt.names}`, 'For your idol goal: no more upgrades that cost them') : null,
+    a.banked_seconds > 0 && end > a.banked_seconds + 1 ? mark(a.banked_seconds, 'Your bank runs out', 'From here it’s real-time play, or your next bank') : null].filter(Boolean).sort((x, y) => x.t - y.t);
+  const rows = [];
+  for (const s of p.steps) {
+    while (marks.length && marks[0].t < s.t) rows.push(marks.shift().row());
     if (s.type === 'switch') b = d.builds.find((x) => x.id === s.buildId) || b;
-    return stepRow(s, a, b);
-  });
+    rows.push(stepRow(s, a, b));
+  }
+  rows.push(...marks.map((m) => m.row()));
   const timeline = h('section', { class: cls }, h('h2', {}, `Timeline: ${pathName(chosen)}`),
     chosen !== best ? h('p', { class: 'small warn' }, 'This isn’t the best path. ', h('button', { class: 'link', onclick: () => { planState.chosen = null; render(); } }, 'Show the best one')) : null,
     h('p', { class: 'small' }, `Start on ${chosen.legs[0].build.name} (${first}). `, a.banked_seconds > 0 ? 'Times are seconds of your bank from now.'
       : 'No banked time, so times are seconds of real-time play from now.'),
     rows.length ? rows : h('p', { class: 'muted' }, chosen.saving ? 'Nothing to buy: keep saving.' : 'Nothing to buy in this stretch.'),
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(end)),
-      h('div', { class: 'step-what' }, h('strong', {}, chosen.saving && chosen.goalAt.avg <= end + 1 ? 'Craft your idols' : chosen.leveled ? `Level ${res.level} reached` : 'End of stretch'),
+      h('div', { class: 'step-what' }, h('strong', {}, chosen.toGoal && chosen.goalAt.avg <= end + 1 ? 'Craft your idols' : chosen.leveled ? `Level ${res.level} reached` : 'End of stretch'),
         h('div', { class: 'muted tiny' }, `Level ${p.end.level}, ${fmt(p.end.exp)} Exp · `,
           ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(p.end.holdings[k], 2)}`).join(' · '))), h('span')),
     a.banked_seconds > end + 1 ? h('p', { class: 'muted tiny' },
       `That leaves about ${secs(a.banked_seconds - end)} of your bank. Check in when you get here and plan the next target.`) : null,
-    fresh ? h('div', { class: 'row' }, h('button', { onclick: () => startFollowing(chosen, res) }, 'Follow this plan (Active mode)'),
+    fresh && end >= 1 ? h('div', { class: 'row' }, h('button', { onclick: () => startFollowing(chosen, res) }, 'Follow this plan (Active mode)'),
       h('span', { class: 'muted tiny' }, 'Buy & check in as you go, and the plan stays current.')) : null,
     idolBlurb(chosen));
 
   const share = PLAN_KEYS.filter((k) => k !== 'floor' && res.keys.includes(k)).map((k) => `${CURRENCY_LABELS[k]} ${fmt(res.weights[k] * 100)}%`).join(', ');
   const paths = res.paths.length > 1 ? h('section', { class: cls }, h('h2', {}, 'Paths compared'),
-    h('p', { class: 'muted small' }, `Over the next ${secs(res.horizon)}. Tap one to see its timeline.`),
+    h('p', { class: 'muted small' }, res.aim === 'goal' ? 'Each path runs until you have the fragments for your idols (on average). The % is how much faster you’d earn each by then. Tap one to see its timeline.'
+      : `Over the next ${secs(res.horizon)}. Tap one to see its timeline.`),
     pathTable(res, chosen),
     details('target-help', 'How this is worked out',
-      h('p', { class: 'small' }, `It tries each build on its own, and switching between them partway. Every path covers the time to level ${res.level} on the fastest build, or your bank if that ends sooner. A switch has to win by at least 0.75% to be suggested, since less is about the noise.`),
-      h('p', { class: 'small' }, `Overall is how much faster your fragments improve you by the end. Each fragment counts by how much of your upgrading it pays for: how fast you earn it × how much its best upgrade adds. Right now that’s ${share}. One that’s too rare to simulate reliably counts for less, or not at all.`),
-      h('p', { class: 'small' }, `A level counts only for its stat point (part of a level counts as that part), and fragments you haven’t spent count towards the next upgrade. So Overall isn’t just the columns added up.`),
-      h('p', { class: 'small' }, 'An idol goal comes first when saving for it is quicker than buying upgrades. If it’s more than about 3 levels’ time away, the plan improves fragment gain first.'),
+      res.aim === 'goal' ? h('p', { class: 'small' }, `Your idol goal is close, so the quickest path to it wins. It tries saving from the start on each build, and buying upgrades for the first ${secs(res.horizon)} before saving on whichever build finishes soonest. Level-ups and their stat points on the way are counted. A switch has to be at least 0.75% quicker to be suggested.`) : null,
+      res.aim === 'goal' ? null : h('p', { class: 'small' }, `It tries each build on its own, and switching between them partway. Every path covers the time to level ${res.level} on the fastest build, or your bank if that ends sooner. A switch has to win by at least 0.75% to be suggested, since less is about the noise.`),
+      res.aim === 'goal' ? null : h('p', { class: 'small' }, `Overall is how much faster your fragments improve you by the end. Each fragment counts by how much of your upgrading it pays for: how fast you earn it × how much its best upgrade adds. Right now that’s ${share}. One that’s too rare to simulate reliably counts for less, or not at all.`),
+      res.aim === 'goal' ? null : h('p', { class: 'small' }, `A level counts only for its stat point (part of a level counts as that part), and fragments you haven’t spent count towards the next upgrade. So Overall isn’t just the columns added up.`),
+      h('p', { class: 'small' }, 'An idol goal comes first when it’s within about 3 levels’ time. If it’s further away, the plan improves fragment gain first.'),
       h('p', { class: 'small' }, `Measured on the build that earns the most of each: ${res.keys.map((k) => `${KEY_LABEL[k]} on ${res.valuers[k].name}`).join(', ')}.`))) : null;
   out.push(paths, timeline, idolGoalCard(a));
   return out;
@@ -1245,17 +1266,26 @@ const stepLabel = (s) => (!s ? 'nothing more in this stretch' : s.type === 'buy'
   : s.type === 'switch' ? `switch to ${s.build}` : s.type === 'level' ? `Level ${s.level}${s.stat ? ` (+1 ${STAT_LABELS[s.stat]})` : ''}` : `a point in ${STAT_LABELS[s.stat]}`);
 
 /** Active mode's plan for a path: its steps, and what a re-check needs to plan the rest of it. */
-function followOf(account, build, plan, legs, { horizon, level, keys, avoid }) {
-  return { ...newFollow(account, build, plan, { horizon, level }), keys, avoid,
-    switchTo: legs.length > 1 ? { buildId: legs[1].build.id, at: legs[1].from } : null };
+function followOf(account, build, plan, { horizon, level, keys, toGoal }) {
+  const f = { ...newFollow(account, build, plan, { horizon, level }), keys, phases: plan.phases, toGoal: !!toGoal };
+  // Past the end of the bank it's a new plan: from there it's real time, or your next bank.
+  const cut = f.real || f.end.t <= f.base.bank + 1.5 ? f : cutAt(f, f.base.bank);
+  return cut === f ? f : { ...cut, toGoal: false };
 }
-const avoidOf = (r, res) => (r.saving ? res.goal.goals.map((g) => g.type) : []);
+/** The rest of a followed path, as legs to plan. (Plans followed before 2026-12-23.5 have no phases.) */
+function followLegs(f) {
+  const used = f.used || 0, end = f.horizon;
+  const phases = f.phases || (f.switchTo ? [{ buildId: f.buildId, from: 0, to: f.switchTo.at, avoid: f.avoid }, { buildId: f.switchTo.buildId, from: f.switchTo.at, to: end, avoid: f.avoid }]
+    : [{ buildId: f.buildId, from: 0, to: end, avoid: f.avoid }]);
+  const switched = f.phases ? f.steps.slice(0, f.next).filter((s) => s.type === 'switch').length : 0;
+  return legsLeft(phases.filter((x) => x.from < end).map((x) => ({ ...x, to: Math.min(x.to, end) })), used, switched);
+}
 
 function startFollowing(r, res) {
   const id = r.legs[0].build.id;
   change(`Following ${pathName(r)}`, (d) => {
     const x = d.builds.find((y) => y.id === id);
-    d.follow = { ...followOf(d.account, x, r.plan, r.legs, { horizon: Math.round(pathEnd(r)), level: res.level, keys: res.keys, avoid: avoidOf(r, res) }),
+    d.follow = { ...followOf(d.account, x, r.plan, { horizon: Math.round(pathEnd(r)), level: res.level, keys: res.keys, toGoal: r.toGoal }),
       seg: startSnapshot(d.account, x), segId: null, segSteps: [] };
   });
   followUi.recheck = null;
@@ -1365,7 +1395,7 @@ function followView(d, a) {
       : 'Times are seconds of your bank from the start of this plan (or its last re-plan).'),
     rows.length ? rows : h('p', { class: 'muted' }, 'Nothing to buy in this stretch.'),
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(f.horizon)),
-      h('div', { class: 'step-what' }, h('strong', {}, f.end.level > f.base.level ? `Level ${f.level} reached` : 'End of stretch'),
+      h('div', { class: 'step-what' }, h('strong', {}, f.toGoal ? 'Craft your idols' : f.end.level > f.base.level ? `Level ${f.end.level} reached` : 'End of stretch'),
         h('div', { class: 'muted tiny' }, `Level ${f.end.level}, ${fmt(f.end.exp)} Exp · `,
           ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(f.end.holdings[k], 2)}`).join(' · '))), h('span')),
     h('div', { class: 'row wrap' },
@@ -1511,16 +1541,17 @@ async function recheckFollow({ adopt = false } = {}) {
   try {
     if (adopt || f.next < f.steps.length) {
       // The rest of the same path: this build, then the switch if it's still to come.
-      const to = f.switchTo && d.builds.find((y) => y.id === f.switchTo.buildId);
-      const until = to ? Math.max(0, Math.min(remaining, f.switchTo.at - used)) : remaining;
+      const legs = followLegs(f).filter((l) => d.builds.some((y) => y.id === l.buildId));
+      if (!legs.length || legs[0].buildId !== b.id) legs.unshift({ buildId: b.id, seconds: legs.length ? 0 : remaining, avoid: [] });
+      legs[legs.length - 1].seconds += 1;   // so something landing exactly on the end is included
       const keys = f.keys || planKeys(d);
-      const all = [...new Set([b, ...(to ? [to] : []), ...planBuilds(d)])];
+      const all = [...new Set([b, ...legs.map((l) => d.builds.find((y) => y.id === l.buildId)), ...planBuilds(d)])];
       const ctx = await planContext(getPool(), acc, all, { keys, rateSeeds: PLAN_SEEDS, maxSeeds: PLAN_SEEDS });
-      const p = await planLegs(ctx, [{ buildId: b.id, seconds: until + (to ? 0 : 1) }, ...(to ? [{ buildId: to.id, seconds: remaining - until + 1 }] : [])], { avoid: f.avoid || [] });
+      const p = await planLegs(ctx, legs);
       const cur = unchanged();
       if (!cur) return;   // something changed meanwhile
       const now = p.steps[0] || null, was = cur.steps[cur.next] || null;
-      const next = followOf(acc, b, p, p.legs, { horizon: remaining, level: cur.level, keys, avoid: f.avoid || [] });
+      const next = followOf(acc, b, p, { horizon: remaining, level: cur.level, keys, toGoal: f.toGoal });
       if (adopt) {
         change('Re-planned with the new split', (dd) => {
           const F = dd.follow;

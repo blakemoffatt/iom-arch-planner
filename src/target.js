@@ -8,8 +8,9 @@
 //     upgrade), so the total reads as "how much faster your fragments improve you"
 //   + the part of the next level reached × what its stat point is worth
 //   + the part of the next upgrade already saved up × what it's worth.
-// An idol goal comes first when saving for it is quicker than improving fragment gain. A goal
-// that's far off isn't: over that long, more upgrades pay for themselves.
+// An idol goal that's close comes first: then every path is planned all the way to the goal (saving
+// from the start, or buying upgrades for the stretch and saving after it) and the quickest wins.
+// For a goal that's far off, fragment gain comes first: over that long, upgrades pay for themselves.
 import { plan, ratesOf } from './planner.js';
 import { engineState } from './account.js';
 import { expToNext } from './gamedata.js';
@@ -131,35 +132,41 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
 }
 
 /**
- * Plans builds one after the other: legs = [{ buildId, seconds }]. Returns the same shape as
- * plan(), with a { type: 'switch', buildId, build, from } step where the build changes.
+ * Plans builds one after the other: legs = [{ buildId, seconds, avoid, hold }]. Returns the same
+ * shape as plan(), with a { type: 'switch', buildId, build, from } step where the build changes.
+ * avoid: currencies a leg doesn't spend. hold: { rare: N, … } ends the whole plan as soon as you
+ * hold that much (`seconds` is then the longest the leg may take).
+ * Also returns `legs` (one per build in a row) and `phases` (one per leg given, with its avoid).
  */
 export async function planLegs(ctx, legs, { avoid = [], stop = null } = {}) {
   const { pool } = ctx;
   let acc = clone(ctx.account);
   const stats = Object.fromEntries(ctx.builds.map((b) => [b.id, { ...b.stats }]));
-  const out = { steps: [], earned: {}, legs: [], peek: [] };
+  const out = { steps: [], earned: {}, legs: [], phases: [], peek: [] };
   let t0 = 0, prev = null;
   for (const leg of legs) {
     const b = ctx.builds.find((x) => x.id === leg.buildId);
-    if (prev) {
+    if (prev && prev.id !== b.id) {
       out.steps.push({ t: t0, type: 'switch', buildId: b.id, build: b.name, from: prev.name,
         after: { level: acc.arch_level, exp: acc.current_exp, holdings: { ...acc.holdings } } });
     }
-    const p = await plan(pool, acc, { ...b, stats: stats[b.id] }, b.goal, { bank: leg.seconds,
-      stop, horizon: stop ? HORIZON_CAP : leg.seconds,
-      tools: { rates: ctx.rates, points: ctx.points, upgrades: ctx.upgradesFor(stats, avoid) } });
+    const p = await plan(pool, acc, { ...b, stats: stats[b.id] }, b.goal, {
+      bank: leg.hold ? 0 : leg.seconds, stop: leg.hold ? { hold: leg.hold } : stop, horizon: stop ? HORIZON_CAP : leg.seconds,
+      tools: { rates: ctx.rates, points: ctx.points, upgrades: ctx.upgradesFor(stats, leg.avoid || avoid) } });
     if (!prev) { out.start = p.start; out.peek = p.peek; out.firstRows = p.firstRows; }
     out.lastRows = p.lastRows || out.lastRows;
     out.steps.push(...p.steps.map((s) => ({ ...s, t: s.t + t0 })));
     for (const [k, v] of Object.entries(p.earned)) out.earned[k] = (out.earned[k] || 0) + v;
-    out.legs.push({ build: b, from: t0, to: t0 + p.end.t });
+    if (prev && prev.id === b.id) out.legs[out.legs.length - 1].to = t0 + p.end.t;
+    else out.legs.push({ build: b, from: t0, to: t0 + p.end.t });
+    out.phases.push({ buildId: b.id, from: t0, to: t0 + p.end.t, avoid: leg.avoid || avoid });
     out.end = { ...p.end, t: t0 + p.end.t };
     out.nextLevelAt = t0 + p.nextLevelAt;
-    out.reachedAt = p.reachedAt;
+    out.reachedAt = p.reachedAt == null ? null : t0 + p.reachedAt;
     stats[b.id] = p.end.stats;
     acc = { ...acc, arch_level: p.end.level, current_exp: p.end.exp, holdings: { ...acc.holdings, ...p.end.holdings }, upgrade_levels: { ...p.end.upgrade_levels } };
     t0 += p.end.t; prev = b;
+    if (leg.hold && p.reachedAt !== null) break;
   }
   return { ...out, account: acc, stats };
 }
@@ -185,9 +192,10 @@ function timeFor(need, holdings, ratesList) {
 /**
  * nextTarget(pool, account, builds, { bank, keys }) → {
  *   horizon, level, levelAt: { buildId: seconds or null }, keys, valuers, weights, point, pointValue,
- *   aim: 'frags' | 'goal' (save for the idols) | 'build' (goal set, but improve fragment gain first),
+ *   aim: 'frags' | 'goal' (get the idols: every path runs to the goal) | 'build' (goal set but far off,
+ *     so improve fragment gain first),
  *   goal: null or { goals, save (seconds, saving from now), far, blocked },
- *   paths: best first: [{ id, legs, plan, value: { com, rare, epic, floor }, levelPart, leveled,
+ *   paths: best first: [{ id, legs, phases, plan, toGoal, value: { com, rare, epic, floor }, levelPart, leveled,
  *     levelValue, saved, fragGain, score, levelAt, goalAt: { avg, p90 }, saving }],
  * }
  */
@@ -214,20 +222,37 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
   const ratesNow = [];
   for (const b of builds) ratesNow.push(await ctx.rates(engineState(account, ctx.statsNow[b.id])));
 
+  let goal = null, aim = 'frags';
+  if (goals.length) {
+    const save = timeFor(need('avg'), account.holdings, ratesNow);
+    // Against a whole level's time, not just what's left of this one.
+    const wholeLevel = fastest * expToNext(account.arch_level) / Math.max(1, expToNext(account.arch_level) - (account.current_exp || 0));
+    const far = save > FAR * wholeLevel;
+    goal = { goals, save, far };
+    aim = far ? 'build' : 'goal';
+  }
+
   const seen = new Map();
   /** Plans and scores one path. Legs' ends are fractions of the stretch. */
-  async function path(parts, { saving = false, seconds = horizon } = {}) {
-    const id = parts.map((x) => `${x.b.id}@${x.to}`).join('>') + (saving ? '$' : '');
+  async function path(parts) {
+    const id = parts.map((x) => `${x.b.id}@${x.to}`).join('>');
     if (seen.has(id)) return seen.get(id);
-    say(`Trying ${parts.map((x) => x.b.name).join(', then ')}${saving ? ' and saving' : ''}…`);
+    say(`Trying ${parts.map((x) => x.b.name).join(', then ')}…`);
     let from = 0;
     const legs = parts.map((x, i) => {
       // A second past the end, so a level-up landing exactly there is included.
-      const s = (x.to - from) * seconds + (i === parts.length - 1 ? 1 : 0);
+      const s = (x.to - from) * horizon + (i === parts.length - 1 ? 1 : 0);
       from = x.to;
       return { buildId: x.b.id, seconds: s };
     });
-    const p = await planLegs(ctx, legs, { avoid: saving ? goals.map((g) => g.type) : [] });
+    const out = { ...await assess(id, await planLegs(ctx, legs)), parts: legs };
+    seen.set(id, out);
+    step++;
+    return out;
+  }
+
+  /** What a plan gets you by its end. */
+  async function assess(id, p, { saving = false, toGoal = false } = {}) {
     const statsEnd = {};
     for (const b of builds) statsEnd[b.id] = await ctx.placed(p.account, { ...b, stats: p.stats[b.id] });
     const value = await ctx.changeTo(p.account, statsEnd);
@@ -238,7 +263,7 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
     const levelValue = pointValue * (levelPart - startPart);
     const saved = savedValue(p.lastRows, p.end.holdings) - savedValue(p.firstRows, account.holdings);
     const lv = p.steps.find((s) => s.type === 'level');
-    let goalAt = null;
+    let goalAt = null, finish = null;
     if (goals.length) {
       const ends = [];
       for (const b of builds) ends.push(await ctx.rates(engineState(p.account, statsEnd[b.id])));
@@ -249,12 +274,47 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
         return hit ? hit.t : p.end.t + timeFor(n, p.end.holdings, ends);
       };
       goalAt = { avg: at('avg'), p90: at('p90') };
+      // The build that finishes the goal soonest from here.
+      const left = ends.map((r) => timeFor(need('avg'), p.end.holdings, [r]));
+      finish = builds[left.indexOf(Math.min(...left))].id;
     }
-    const out = { id, legs: p.legs, plan: p, value, leveled, levelPart, levelValue, saved, saving, goalAt,
+    return { id, legs: p.legs, phases: p.phases, plan: p, value, leveled, levelPart, levelValue, saved, saving, toGoal, goalAt, finish,
       fragGain: ctx.weigh((k) => value[k]), score: ctx.weigh((k) => value[k]) + levelValue + saved, levelAt: lv ? lv.t : p.nextLevelAt };
-    seen.set(id, out);
-    step++;
-    return out;
+  }
+
+  /**
+   * Every path planned right through to the idol goal, quickest first: saving from the start on
+   * each build, and each of `stretch`'s paths (upgrades for the stretch, then saving on whichever
+   * build finishes soonest).
+   */
+  async function goalPaths(stretch) {
+    const hold = need('avg'), avoid = Object.keys(hold);
+    const spends = (r) => r.plan.steps.some((s) => s.type === 'buy' && avoid.includes(s.cost.currency));
+    const nameOf = (r) => r.legs.map((l) => l.build.id).join('>') + (r.saving ? '$' : '');
+    const timeOf = (r) => r.goalAt.avg * (r.legs.length > 1 ? 1 + SWITCH_MIN : 1);
+    const kept = new Map();
+    const keep = (r) => { const k = nameOf(r); if (!kept.has(k) || timeOf(r) < timeOf(kept.get(k))) kept.set(k, r); };
+    total = step + builds.length + stretch.length;
+    for (const [i, b] of builds.entries()) {
+      // Builds that are far too slow for it would only be clutter.
+      if (timeFor(hold, account.holdings, [ratesNow[i]]) <= 2 * goal.save) {
+        say(`Saving for your idols on ${b.name}…`);
+        keep(await assess(`${b.id}$`, await planLegs(ctx, [{ buildId: b.id, seconds: HORIZON_CAP, avoid, hold }]), { saving: true, toGoal: true }));
+      }
+      step++;
+    }
+    // Already there: nothing to compare.
+    if ([...kept.values()].some((r) => r.goalAt.avg <= 0)) return [...kept.values()].slice(0, 1);
+    // Switching away and back again never pays: leave those out.
+    for (const r of stretch.filter((x) => x.legs.length === 1 || x.finish === x.legs[x.legs.length - 1].build.id)) {
+      say(`${r.legs.map((l) => l.build.name).join(', then ')}: on to your idol goal…`);
+      const legs = [...r.parts.map((x) => ({ ...x, hold })), { buildId: r.finish, seconds: HORIZON_CAP, avoid, hold }];
+      const x = await assess(`${r.id}*`, await planLegs(ctx, legs), { toGoal: true });
+      // Never spent what the idols need: that's saving, so list it as that.
+      keep(spends(x) ? x : { ...x, saving: true });
+      step++;
+    }
+    return [...kept.values()].sort((x, y) => timeOf(x) - timeOf(y) || y.score - x.score);
   }
 
   // 1. Every build on its own. 2. Switching halfway between the leading builds. 3. Better times
@@ -270,7 +330,8 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
   for (const x of pool3) for (const y of pool3) if (x !== y) half.push({ x, y, at: 0.5, r: await path([{ b: x, to: 0.5 }, { b: y, to: 1 }]) });
   let top = half.sort((x, y) => byScore(x.r, y.r))[0];
   const alone = Math.max(...singles.map((x) => x.r.score));
-  for (const d of top && top.r.score > alone - 0.05 ? [0.25, 0.125] : []) {
+  // (Not for an idol goal: these are scored on the stretch, and the goal is what decides.)
+  for (const d of top && aim !== 'goal' && top.r.score > alone - 0.05 ? [0.25, 0.125] : []) {
     const { x, y, at } = top;
     for (const f of [at - d, at + d]) {
       const r = await path([{ b: x, to: f }, { b: y, to: 1 }]);
@@ -287,38 +348,13 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
   const rankOf = (r) => r.score - (r.legs.length > 1 ? SWITCH_MIN : 0);
   let paths = [...kinds.values()].sort((x, y) => rankOf(y) - rankOf(x));
 
-  let goal = null, aim = 'frags';
-  if (goals.length) {
-    const save = timeFor(need('avg'), account.holdings, ratesNow);
-    // Against a whole level's time, not just what's left of this one.
-    const wholeLevel = fastest * expToNext(account.arch_level) / Math.max(1, expToNext(account.arch_level) - (account.current_exp || 0));
-    const far = save > FAR * wholeLevel;
-    goal = { goals, save, far };
-    aim = 'build';
-    if (!far) {
-      const savers = [];
-      for (const [i, b] of builds.entries()) {
-        const t = timeFor(need('avg'), account.holdings, [ratesNow[i]]);
-        if (Number.isFinite(t)) savers.push(await path([{ b, to: 1 }], { saving: true, seconds: Math.max(1, Math.min(horizon, t)) }));
-      }
-      savers.sort((x, y) => x.goalAt.avg - y.goalAt.avg || rankOf(y) - rankOf(x));
-      const soonest = Math.min(...paths.map((r) => r.goalAt.avg));
-      if (savers.length && savers[0].goalAt.avg <= soonest) {
-        aim = 'goal';
-        paths = [savers[0], ...paths.sort((x, y) => x.goalAt.avg - y.goalAt.avg)];
-      } else if (savers.length) {
-        // Upgrades pay for themselves: the best fragment gain among paths that beat saving.
-        const beats = (r) => (r.goalAt.avg < savers[0].goalAt.avg ? 0 : 1);
-        paths = [...paths.sort((x, y) => beats(x) - beats(y) || rankOf(y) - rankOf(x)), savers[0]];
-      }
-    }
-  }
+  if (aim === 'goal') paths = await goalPaths(paths);
   return { horizon, level: L, levelAt, keys, valuers, weights: ctx.weights, point: ctx.point, pointValue, aim, goal, paths, tried: seen.size };
 }
 
 /** The most valuable thing the best path gets you: the idols, the level, or an upgrade. */
 export function targetOf(path, res) {
-  if (path.saving) return { kind: 'goal', at: path.goalAt.avg };
+  if (path.toGoal) return { kind: 'goal', at: path.goalAt.avg };
   const by = new Map();
   for (const s of path.plan.steps) {
     if (s.type !== 'buy') continue;
