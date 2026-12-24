@@ -1015,7 +1015,10 @@ function pathHow(r) {
   if (pathEnd(r) < 1) return null;
   const [x, ...more] = r.legs, s = savesFrom(r);
   const run = `Run ${x.build.name} for ${secs(x.to)}${more.map((y) => `, then switch to ${y.build.name} until ${secs(y.to)}`).join('')}.`;
-  return !s ? run : s.t > 0 ? `${run} Buy upgrades until ${secs(s.t)}, then save your ${s.names}.` : `${run} Save your ${s.names} for the idols.`;
+  // The other fragments aren't needed for the idols, so spending them costs the goal nothing.
+  const free = s ? [...new Set(r.plan.steps.filter((x) => x.type === 'buy' && x.t >= s.t && x.cost.currency !== 'gems').map((x) => CURRENCY_LABELS[x.cost.currency]))] : [];
+  if (s) s.names += free.length ? ` and keep buying upgrades with ${free.join(' and ')} (see the timeline)` : '';
+  return !s ? run : s.t > 0 ? `${run} Buy upgrades until ${secs(s.t)}, then save your ${s.names}.` : `${run} Save your ${s.names}.`;
 }
 
 const goalNames = (a, goals) => goals.flatMap((g) => shownIdols(a, g.type)
@@ -1043,7 +1046,7 @@ function whyPath(a, res) {
     if (best.goalAt.avg < 0.5) return lines;
     const other = rest.filter((r) => r.saving !== best.saving).sort((x, y) => x.goalAt.avg - y.goalAt.avg)[0];
     const against = other && Number.isFinite(other.goalAt.avg) ? secs(other.goalAt.avg) : null;
-    lines.push(best.saving ? `Your idol goal is close, and saving is the quickest way there${against ? `: buying upgrades first would take about ${against}` : ''}.`
+    lines.push(best.saving ? `Your idol goal is close, and saving is the quickest way there${against ? `: spending ${goal.goals.filter((g) => g.avg > 0).map((g) => CURRENCY_LABELS[g.type]).join(' and ')} on upgrades first would take about ${against}` : ''}.`
       : `Your idol goal is close, and upgrades get you there sooner${against ? ` than saving from the start (about ${against})` : ''}.`);
     if (a.banked_seconds > 0 && best.goalAt.avg > a.banked_seconds + 1) lines.push(`Your bank covers the first ${secs(a.banked_seconds)}. The rest is real-time play, or your next bank.`);
     return lines;
@@ -1246,7 +1249,7 @@ function planTab() {
       : `Over the next ${secs(res.horizon)}. Tap one to see its timeline.`),
     pathTable(res, chosen),
     details('target-help', 'How this is worked out',
-      res.aim === 'goal' ? h('p', { class: 'small' }, `Your idol goal is close, so the quickest path to it wins. It tries saving from the start on each build, and buying upgrades for the first ${secs(res.horizon)} before saving on whichever build finishes soonest. Level-ups and their stat points on the way are counted. A switch has to be at least 0.75% quicker to be suggested.`) : null,
+      res.aim === 'goal' ? h('p', { class: 'small' }, `Your idol goal is close, so the quickest path to it wins. It tries saving from the start on each build, and buying upgrades for the first ${secs(res.horizon)} before saving on whichever build finishes soonest. Upgrades on the way are chosen for what they add to the fragments your idols need, and paid for with the others while you save. Level-ups and their stat points on the way are counted. A switch has to be at least 0.75% quicker to be suggested.`) : null,
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `It tries each build on its own, and switching between them partway. Every path covers the time to level ${res.level} on the fastest build, or your bank if that ends sooner. A switch has to win by at least 0.75% to be suggested, since less is about the noise.`),
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `Overall is how much faster your fragments improve you by the end. Each fragment counts by how much of your upgrading it pays for: how fast you earn it × how much its best upgrade adds. Right now that’s ${share}. One that’s too rare to simulate reliably counts for less, or not at all.`),
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `A level counts only for its stat point (part of a level counts as that part), and fragments you haven’t spent count towards the next upgrade. So Overall isn’t just the columns added up.`),

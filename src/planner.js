@@ -37,7 +37,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
  */
 export async function plan(pool, account, build, goal, {
   bank, purchases = true, rateSeeds = RATE_SEEDS, maxSeeds, onProgress = null,
-  stop = null, horizon = bank, tools = null,
+  stop = null, horizon = bank, tools = null, minGain = MIN_GAIN,
 } = {}) {
   // tools: { upgrades(acc, build, { currency, peek }) → rows, points(acc, build) → rows, rates(state) }
   // replaces how upgrades are ranked (default: by this build's own goal) and lets a search reuse results.
@@ -131,7 +131,7 @@ export async function plan(pool, account, build, goal, {
         if (!row.clearGain || row.kind !== 'upgrade') continue;
         const c = row.cost.currency;
         if (row.perCost < top.get(c) / 4) continue;
-        if (row.relative && row.gain < MIN_GAIN) continue;
+        if (row.relative && row.gain < minGain) continue;
         const have = hold[c] || 0;
         const perSec = c === 'gems' ? 0 : r.frag[c] || 0;
         const wait = have >= row.cost.amount ? 0 : perSec > 0 ? (row.cost.amount - have) / perSec : Infinity;

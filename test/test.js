@@ -281,6 +281,18 @@ await test('Idol goal further than the next level: planned to the end, with the 
   must(last.avoid.includes('rare') && !buy.plan.steps.some((s) => s.type === 'buy' && s.cost.currency === 'rare' && s.t > last.from), 'and saves after the stretch');
   return { ok: true, detail: res.paths.map((x) => `${x.legs.map((l) => l.build.id).join('>')}${x.saving ? ' saving' : ''} ${Math.round(x.goalAt.avg)}`).join(', ') };
 });
+await test('Saving for an idol goal: the other fragments go on upgrades that add most to the one saved', async () => {
+  const a = { ...imported.lvl30_exp.account, idol_goals: { apollo: 14 } }, ctx = await planContext(pool, a, planBuilds2, { rateSeeds: 10000, maxSeeds: 10000 });
+  const row = async (focus) => (await ctx.upgradesFor(ctx.statsNow, ['rare'], focus)(a, { ...planBuilds2[1], stats: ctx.statsNow.r }, {})).filter((x) => x.cost.currency !== 'gems');
+  const rows = await row(['rare']), plain = await row([]);
+  must(rows.every((x) => x.cost.currency !== 'rare') && rows.some((x) => x.gain > 0), 'Rare isn’t spent, others are');
+  const part = (x) => (x.fx.rare && x.fx.rare.clear ? x.fx.rare.gain : 0);
+  must(rows.every((x) => x.gain >= part(x) - 1e-9) && rows.some((x) => part(x) > 0 && x.gain > plain.find((y) => y.key === x.key).gain), 'Rare gain counts in full');
+  const hold = { rare: 46 }, leg = { buildId: 'r', seconds: 400000, hold, focus: ['rare'] };
+  const buys = await planLegs(ctx, [{ ...leg, avoid: ['rare'] }]), none = await planLegs(ctx, [{ ...leg, avoid: ['com', 'rare', 'epic', 'gems'] }]);
+  must(buys.end.t < none.end.t && buys.steps.some((s) => s.type === 'buy') && buys.phases[0].focus[0] === 'rare', 'and it gets there sooner than not buying');
+  return { ok: true, detail: `${Math.round(buys.end.t)} s vs ${Math.round(none.end.t)} s without buying` };
+});
 await test('Following to an idol goal: cut at the end of the bank, and the rest of the path is kept', () => {
   const a = { ...imported.lvl30_exp.account, current_exp: 0, banked_seconds: 600, holdings: { com: 0, rare: 0, epic: 0, gems: 0 } };
   const p = { steps: [{ t: 400, type: 'buy', id: 1, from: 0, to: 1, cost: { currency: 'com', amount: 4 }, after: { level: 30, exp: 800, holdings: { com: 0, rare: 2, epic: 0 } } }],

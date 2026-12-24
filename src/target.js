@@ -25,6 +25,9 @@ export const SWITCH_MIN = 0.0075;
 /** An idol goal further off than this many level-ups' time is "far": improve fragment gain first. */
 export const FAR = 3;
 const HORIZON_CAP = 400000;
+/** On the way to an idol goal: what overall gain counts for next to the goal's own fragments, and
+ *  the smallest gain worth buying (the other fragments have nothing better to do meanwhile). */
+const SIDE_WEIGHT = 0.1, FOCUS_MIN_GAIN = 0.0002;
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 const sum = (xs) => xs.reduce((s, x) => s + x, 0);
@@ -76,9 +79,9 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   const point = await changeTo(up, upStats);
 
   /** Every upgrade's effect on each rate, each measured on the build that earns the most of it. */
-  const table = async (stats, acc, b, { currency = null, peek = false } = {}) => {
+  const table = async (stats, acc, b, { currency = null, peek = false } = {}, focus = []) => {
     const statsOf = (v) => (v.id === b.id ? b.stats : stats[v.id]);
-    const used = [...new Set([...keys, 'xp'].map((k) => valuers[k]))];
+    const used = [...new Set([...keys, ...focus, 'xp'].map((k) => valuers[k]))];
     const by = new Map();
     for (const v of used) {
       const rows = await once(`u${v.goal}${hashOf(acc, statsOf(v))}${currency}${peek}`,
@@ -86,7 +89,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
       by.set(v.id, new Map(rows.map((x) => [x.key, x])));
     }
     return [...by.get(used[0].id).values()].map((x) => {
-      const on = (k) => by.get(valuers[k].id).get(x.key);
+      const on = (k) => by.has(valuers[k].id) && by.get(valuers[k].id).get(x.key);
       const stage = keys.includes('floor') && valuers.floor.goal === 'floor' && on('floor') && (on('floor').clearGain || on('floor').clearLoss) ? on('floor').gain : 0;
       const { result, lookahead, ...rest } = x;
       return { ...rest, stage, fx: Object.fromEntries(['xp', ...FRAG_PRIORITIES].map((k) => [k, on(k) && on(k).fx ? on(k).fx[k] : null])) };
@@ -121,20 +124,25 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   const weigh = (get) => sum(keys.map((k) => (k === 'floor' ? 1 : weights[k]) * get(k)));
   const pointValue = Math.max(0, weigh((k) => point[k]));
 
-  /** Upgrades ranked by total gain across the ticked priorities; `avoid`: currencies being saved. */
-  const upgradesFor = (stats, avoid) => async (acc, b, opts) => (await table(stats, acc, b, opts))
+  /**
+   * Upgrades ranked by total gain across the ticked priorities; `avoid`: currencies being saved.
+   * `focus`: fragments an idol goal needs. Then what an upgrade adds to those comes first.
+   */
+  const upgradesFor = (stats, avoid, focus = []) => async (acc, b, opts) => (await table(stats, acc, b, opts, focus))
     .filter((x) => !avoid.includes(x.cost.currency)).map((x) => {
       // More Exp brings the next stat point that much sooner.
-      const gain = weigh((k) => (k === 'floor' ? x.stage : clearPart(x, k))) + clearPart(x, 'xp') * pointValue;
+      const overall = weigh((k) => (k === 'floor' ? x.stage : clearPart(x, k))) + clearPart(x, 'xp') * pointValue;
+      const gain = !focus.length ? overall
+        : sum(focus.map((k) => clearPart(x, k) + clearPart(x, 'xp') * Math.max(0, point[k] || 0))) / focus.length + SIDE_WEIGHT * overall;
       return { ...x, gain, half95: 0, relative: true, perCost: gain / x.cost.amount, clearGain: gain > 0, clearLoss: gain < 0 };
     });
   return { pool, account, builds, keys, floor, maxSeeds, rates, points, placed, changeTo, valuers, statsNow, weights, weigh, point, pointValue, upgradesFor };
 }
 
 /**
- * Plans builds one after the other: legs = [{ buildId, seconds, avoid, hold }]. Returns the same
+ * Plans builds one after the other: legs = [{ buildId, seconds, avoid, focus, hold }]. Returns the same
  * shape as plan(), with a { type: 'switch', buildId, build, from } step where the build changes.
- * avoid: currencies a leg doesn't spend. hold: { rare: N, … } ends the whole plan as soon as you
+ * avoid: currencies a leg doesn't spend. focus: fragments its upgrades should add to first. hold: { rare: N, … } ends the whole plan as soon as you
  * hold that much (`seconds` is then the longest the leg may take).
  * Also returns `legs` (one per build in a row) and `phases` (one per leg given, with its avoid).
  */
@@ -152,14 +160,15 @@ export async function planLegs(ctx, legs, { avoid = [], stop = null } = {}) {
     }
     const p = await plan(pool, acc, { ...b, stats: stats[b.id] }, b.goal, {
       bank: leg.hold ? 0 : leg.seconds, stop: leg.hold ? { hold: leg.hold } : stop, horizon: stop ? HORIZON_CAP : leg.seconds,
-      tools: { rates: ctx.rates, points: ctx.points, upgrades: ctx.upgradesFor(stats, leg.avoid || avoid) } });
+      tools: { rates: ctx.rates, points: ctx.points, upgrades: ctx.upgradesFor(stats, leg.avoid || avoid, leg.focus) },
+      ...(leg.focus && leg.focus.length ? { minGain: FOCUS_MIN_GAIN } : {}) });
     if (!prev) { out.start = p.start; out.peek = p.peek; out.firstRows = p.firstRows; }
     out.lastRows = p.lastRows || out.lastRows;
     out.steps.push(...p.steps.map((s) => ({ ...s, t: s.t + t0 })));
     for (const [k, v] of Object.entries(p.earned)) out.earned[k] = (out.earned[k] || 0) + v;
     if (prev && prev.id === b.id) out.legs[out.legs.length - 1].to = t0 + p.end.t;
     else out.legs.push({ build: b, from: t0, to: t0 + p.end.t });
-    out.phases.push({ buildId: b.id, from: t0, to: t0 + p.end.t, avoid: leg.avoid || avoid });
+    out.phases.push({ buildId: b.id, from: t0, to: t0 + p.end.t, avoid: leg.avoid || avoid, focus: leg.focus || [] });
     out.end = { ...p.end, t: t0 + p.end.t };
     out.nextLevelAt = t0 + p.nextLevelAt;
     out.reachedAt = p.reachedAt == null ? null : t0 + p.reachedAt;
@@ -299,7 +308,7 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
       // Builds that are far too slow for it would only be clutter.
       if (timeFor(hold, account.holdings, [ratesNow[i]]) <= 2 * goal.save) {
         say(`Saving for your idols on ${b.name}…`);
-        keep(await assess(`${b.id}$`, await planLegs(ctx, [{ buildId: b.id, seconds: HORIZON_CAP, avoid, hold }]), { saving: true, toGoal: true }));
+        keep(await assess(`${b.id}$`, await planLegs(ctx, [{ buildId: b.id, seconds: HORIZON_CAP, avoid, focus: avoid, hold }]), { saving: true, toGoal: true }));
       }
       step++;
     }
@@ -308,7 +317,7 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
     // Switching away and back again never pays: leave those out.
     for (const r of stretch.filter((x) => x.legs.length === 1 || x.finish === x.legs[x.legs.length - 1].build.id)) {
       say(`${r.legs.map((l) => l.build.name).join(', then ')}: on to your idol goal…`);
-      const legs = [...r.parts.map((x) => ({ ...x, hold })), { buildId: r.finish, seconds: HORIZON_CAP, avoid, hold }];
+      const legs = [...r.parts.map((x) => ({ ...x, focus: avoid, hold })), { buildId: r.finish, seconds: HORIZON_CAP, avoid, focus: avoid, hold }];
       const x = await assess(`${r.id}*`, await planLegs(ctx, legs), { toGoal: true });
       // Never spent what the idols need: that's saving, so list it as that.
       keep(spends(x) ? x : { ...x, saving: true });
