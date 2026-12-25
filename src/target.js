@@ -12,7 +12,7 @@
 // from the start, or buying upgrades for the stretch and saving after it) and the quickest wins.
 // For a goal that's far off, fragment gain comes first: over that long, upgrades pay for themselves.
 import { plan, ratesOf } from './planner.js';
-import { engineState } from './account.js';
+import { buildState } from './account.js';
 import { expToNext } from './gamedata.js';
 import { rank } from './roi.js';
 import { effects } from './effects.js';
@@ -41,9 +41,9 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   const floor = (account.current_max_floor | 0) + 1;
   const memo = new Map();
   const once = (k, fn) => { if (!memo.has(k)) memo.set(k, fn()); return memo.get(k); };
-  const hashOf = (acc, stats) => pool.prepare(engineState(acc, stats)).hash;
+  const hashOf = (acc, b) => pool.prepare(buildState(acc, b)).hash;
   const rates = (state) => once(`r${pool.prepare(state).hash}`, () => ratesOf(pool, state, rateSeeds, floor));
-  const points = (acc, b) => once(`p${b.goal}${hashOf(acc, b.stats)}`,
+  const points = (acc, b) => once(`p${b.goal}${hashOf(acc, b)}`,
     async () => (await rank(pool, acc, b, b.goal, { maxSeeds, upgrades: false, lookahead: false })).rows);
 
   /** A build's stats on an account, with any unplaced points placed where they help its goal most. */
@@ -52,7 +52,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   const now = [];
   for (const b of builds) {
     const stats = await placed(account, b);
-    now.push({ build: b, stats, rates: await rates(engineState(account, stats)) });
+    now.push({ build: b, stats, rates: await rates(buildState(account, { ...b, stats })) });
   }
   const most = (get) => now.reduce((x, y) => (get(y.rates) > get(x.rates) ? y : x)).build;
   const valuers = { xp: most((r) => r.xp), floor: most((r) => r.reach) };
@@ -64,7 +64,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
     const by = new Map(), value = {};
     for (const k of keys) {
       const v = valuers[k];
-      if (!by.has(v)) by.set(v, await effects(pool, engineState(account, statsNow[v.id]), engineState(acc, stats[v.id]), maxSeeds, floor));
+      if (!by.has(v)) by.set(v, await effects(pool, buildState(account, { ...v, stats: statsNow[v.id] }), buildState(acc, { ...v, stats: stats[v.id] }), maxSeeds, floor));
       const fx = by.get(v);
       // Stage push is in points of chance, counted as they are; fragments are weighted below.
       value[k] = k === 'floor' ? fx.reach.diff : fx[k].rel ?? (fx[k].cand > 0 ? 1 : 0);
@@ -84,7 +84,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
     const used = [...new Set([...keys, ...focus, 'xp'].map((k) => valuers[k]))];
     const by = new Map();
     for (const v of used) {
-      const rows = await once(`u${v.goal}${hashOf(acc, statsOf(v))}${currency}${peek}`,
+      const rows = await once(`u${v.goal}${hashOf(acc, { ...v, stats: statsOf(v) })}${currency}${peek}`,
         async () => (await rank(pool, acc, { ...v, stats: statsOf(v) }, v.goal, { maxSeeds, stats: false, lookahead: false, currency, peek })).rows);
       by.set(v.id, new Map(rows.map((x) => [x.key, x])));
     }
@@ -104,7 +104,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   const speed = {};
   for (const k of frags) {
     const v = valuers[k];
-    const m = rate(await pool.rows(pool.prepare(engineState(account, statsNow[v.id])), rateSeeds), COL.frag(FRAG_PRIORITIES.indexOf(k) + 1), rateSeeds);
+    const m = rate(await pool.rows(pool.prepare(buildState(account, { ...v, stats: statsNow[v.id] })), rateSeeds), COL.frag(FRAG_PRIORITIES.indexOf(k) + 1), rateSeeds);
     // Too rare to measure well: counts for less (nothing at ±25% or worse), as its % changes are
     // mostly noise.
     speed[k] = m.value > 0 ? m.value * Math.max(0, 1 - 4 * m.half95 / m.value) : 0;
@@ -229,7 +229,7 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
   const goals = idolGoals(account).filter((g) => g.avg > 0);
   const need = (q) => Object.fromEntries(goals.map((g) => [g.type, g[q]]));
   const ratesNow = [];
-  for (const b of builds) ratesNow.push(await ctx.rates(engineState(account, ctx.statsNow[b.id])));
+  for (const b of builds) ratesNow.push(await ctx.rates(buildState(account, { ...b, stats: ctx.statsNow[b.id] })));
 
   let goal = null, aim = 'frags';
   if (goals.length) {
@@ -275,7 +275,7 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
     let goalAt = null, finish = null;
     if (goals.length) {
       const ends = [];
-      for (const b of builds) ends.push(await ctx.rates(engineState(p.account, statsEnd[b.id])));
+      for (const b of builds) ends.push(await ctx.rates(buildState(p.account, { ...b, stats: statsEnd[b.id] })));
       const at = (q) => {
         const n = need(q), has = (x) => Object.entries(n).every(([k, a]) => (x[k] || 0) >= a - 1e-6);
         if (has(account.holdings)) return 0;

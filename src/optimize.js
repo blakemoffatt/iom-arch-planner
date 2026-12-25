@@ -6,7 +6,7 @@
 // until none is. Do that from the build's own split and a few other starts (other
 // saved builds, an even spread), then compare the finishers against the starting build.
 import { STATS, STAT_LABELS, statCaps, statBudget } from './gamedata.js';
-import { engineState } from './account.js';
+import { buildState } from './account.js';
 import { compare, DEFAULTS, Cancelled, BLOCK } from './sim.js';
 import { effects } from './effects.js';
 import { Z99 } from './stats.js';
@@ -20,7 +20,7 @@ const open = (account) => { const c = statCaps(account); return STATS.filter((k)
  * What a build's result depends on: its own split and priority, and the levels and upgrades the
  * engine reads. Other builds are only extra starting points, so changing them doesn't matter.
  */
-export const optimizeKey = (pool, account, build) => [pool.prepare(engineState(account, build.stats)).hash,
+export const optimizeKey = (pool, account, build) => [pool.prepare(buildState(account, build)).hash,
   build.goal, account.arch_level | 0, account.current_max_floor | 0].join('|');
 
 /** Fixes a split to this account: drops points over a cap or over budget, ready for filling. */
@@ -86,7 +86,7 @@ export async function optimize(pool, account, build, goal, {
 } = {}) {
   const t0 = performance.now();
   const metric = goalMetric(goal, account);
-  const state = (s) => engineState(account, s);
+  const state = (s) => buildState(account, { ...build, stats: s });
   const late = () => performance.now() - t0 > timeLimitMs;
   let checked = 0, timedOut = false;
 
@@ -113,11 +113,18 @@ export async function optimize(pool, account, build, goal, {
     return floor > 0 && r.diff + Z99 * r.se < floor ? 'stop' : 'more';
   };
 
+  // Splits searched so far → the run that searched them. The search is the same every time from a
+  // given split (same seeds), so a run that reaches one ends where that run did.
+  const been = new Map();
+
   async function climb(label, s0, i, n) {
     let s = await fill(s0);
-    const moves = [];
+    const moves = [], run = { label, from: s0, stats: s, moves };
     for (;;) {
       if (isCancelled()) throw new Cancelled();
+      const met = been.get(key(s));
+      if (met && met !== run) { s = met.stats; run.joined = met.label; break; }
+      been.set(key(s), run);
       if (late()) { timedOut = true; break; }
       const opts = neighbours(account, s).map((o) => ({ ...o, state: state(o.stats) }));
       if (onProgress) onProgress({ label, start: i, of: n, moves: moves.length, options: opts.length, elapsed: performance.now() - t0 });
@@ -134,7 +141,8 @@ export async function optimize(pool, account, build, goal, {
       moves.push({ label: byKey.get(best.key).label, gain: d.gain, half95: d.half95, relative: d.relative, n: best.n });
       s = byKey.get(best.key).stats;
     }
-    return { label, from: s0, stats: s, moves };
+    run.stats = s;
+    return run;
   }
 
   const all = [{ label: 'This build', stats: build.stats }, ...starts];

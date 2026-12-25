@@ -4,7 +4,7 @@
 // changed), the banked seconds used, and what was earned. The prediction is rate × seconds for the
 // start state; with a different end state it's a range between the two, shown as its midpoint.
 import { expToNext, FRAGS } from './gamedata.js';
-import { engineState, newId } from './account.js';
+import { buildState, taps, newId } from './account.js';
 import { costRange } from './roi.js';
 import { rate, COL } from './stats.js';
 
@@ -27,8 +27,8 @@ export function startSnapshot(account, build) {
     level: account.arch_level, exp: account.current_exp || 0,
     holdings: { com: account.holdings.com || 0, rare: account.holdings.rare || 0, epic: account.holdings.epic || 0 },
     upgrade_levels: { ...account.upgrade_levels },
-    stats: { ...build.stats },
-    state: engineState(account, build.stats),
+    stats: { ...build.stats }, tap: taps(build),
+    state: buildState(account, build),
   };
 }
 
@@ -61,7 +61,7 @@ export function finishEntry(snap, account, build, end, note = '') {
     const untouched = end.holdings[k] === snap.holdings[k] && !spent[k];
     earned[k] = end.holdings[k] == null || untouched ? null : end.holdings[k] - snap.holdings[k] + spent[k];
   }
-  const endState = engineState(account, build.stats);
+  const endState = buildState(account, build);
   const changed = JSON.stringify(endState) !== JSON.stringify(snap.state);
   return {
     id: newId(), date: snap.date.slice(0, 10), build: snap.build, kind: end.level > snap.level ? 'level' : 'bank',
@@ -78,7 +78,7 @@ export function quickEntry(account, build, { seconds, startLevel, startExp, endL
     kind: endLevel > startLevel ? 'level' : 'bank', seconds,
     start: { level: startLevel, exp: startExp }, end: { level: endLevel, exp: endExp },
     earned: { xp: expBetween(startLevel, startExp, endLevel, endExp), com: com ?? null, rare: rare ?? null, epic: epic ?? null },
-    purchases: [], state: engineState(account, build.stats), end_state: null, note,
+    purchases: [], state: buildState(account, build), end_state: null, note,
   };
 }
 

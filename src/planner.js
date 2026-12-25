@@ -5,7 +5,7 @@
 // earliest such purchase or level-up, add what was earned meanwhile, apply it, re-simulate, repeat.
 // Earnings between events are expected values (rate × time). Gems aren't earned in Arch.
 import { rate, reach, COL } from './stats.js';
-import { engineState, unassigned } from './account.js';
+import { buildState, unassigned } from './account.js';
 import { expToNext, FRAGS } from './gamedata.js';
 import { rank, goalMetric } from './roi.js';
 import { RATE_SEEDS } from './rates.js';
@@ -77,7 +77,7 @@ export async function plan(pool, account, build, goal, {
     steps.push({ t: 0, type: 'point', stat: pick.stat, gain: pick.gain, half95: pick.half95, relative: pick.relative, clear: pick.clearGain, fx: pick.fx, after: after() });
   }
 
-  let r = await measure(engineState(acc, b.stats));
+  let r = await measure(buildState(acc, b));
   const start = { ...r, level: acc.arch_level };
 
   const holds = () => Object.entries(stop.hold).every(([k, n]) => (hold[k] || 0) >= n - 1e-6);
@@ -183,7 +183,7 @@ export async function plan(pool, account, build, goal, {
     }
     reachedLevel();
     progress(`Simulating the new build (step ${steps.length + 1})…`);
-    r = await measure(engineState(acc, b.stats));
+    r = await measure(buildState(acc, b));
   }
 
   const need = Math.max(0, expToNext(acc.arch_level) - exp);

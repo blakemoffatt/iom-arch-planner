@@ -1,5 +1,5 @@
 // Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
-import { fromOptimizerExport, engineState, accountDiffs, newBuild, unassigned } from '../src/account.js';
+import { fromOptimizerExport, engineState, buildState, taps, shareFrom, adoptLevels, accountDiffs, newBuild, unassigned } from '../src/account.js';
 import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps, nextStageUnlocks } from '../src/gamedata.js';
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
@@ -352,6 +352,46 @@ await test('Optimizer from the imported EXP build (goal EXP): improves on it or 
   const verdict = o.gain ? `${JSON.stringify(o.best)} ${(o.gain.gain * 100).toFixed(2)}% ± ${(o.gain.half95 * 100).toFixed(2)} (${o.clear ? 'clear' : 'not clear'})` : 'confirmed: no clearly better split nearby';
   return { ok: valid && !o.timedOut && (!o.gain || (o.gain.gain > 0 && o.effects && Math.abs(o.effects.xp.rel - o.gain.gain) < 0.01)),
     detail: `${verdict}; effects ${o.effects ? `Rare ${(o.effects.rare.rel * 100).toFixed(2)}%, Common ${(o.effects.com.rel * 100).toFixed(2)}%` : '–'}; ${o.runs.map((r) => `${r.label}: ${r.moves.length} moves`).join(', ')}; ${o.checked} splits checked in ${(o.ms / 1000).toFixed(1)} s` };
+});
+
+await test('Optimizer: a start that reaches a searched split takes that search’s result', async () => {
+  const a = imported.lvl30_exp.account, b = newBuild('t', 'exp', imported.lvl30_exp.stats, a);
+  const run = (stats, starts = []) => optimize(pool, a, { ...b, stats }, 'exp', { starts, timeLimitMs: 300000, maxSeeds: 4000 });
+  // A start on a split the first search ends at: it's been searched, so nothing more is checked.
+  const one = await run(b.stats), end = one.runs[0].stats;
+  const both = await run(b.stats, [{ label: 'End', stats: end }]), alone = await run(end);
+  const r = both.runs[1];
+  return { ok: r.joined === 'This build' && both.checked === one.checked && json(r.stats) === json(alone.runs[0].stats) && json(both.best) === json(one.best),
+    detail: `${both.checked} splits checked with or without it` };
+});
+
+// ---- crosshair tapping ----
+await test('Tapping: on for stage push, a build’s own setting wins, and only external 17 changes', () => {
+  const a = imported.lvl30_exp.account, s = imported.lvl30_exp.stats;
+  const ext = (acc, b) => buildState(acc, b).external_levels[17] | 0;
+  const push = newBuild('p', 'floor', s, a), exp = newBuild('e', 'exp', s, a), l = a.external_levels[17] | 0;
+  const plain = json(engineState(a, s));
+  const on = buildState(a, push); on.external_levels[17] = a.external_levels[17];
+  const at = (lv, share) => ext({ ...a, tap_share: share, external_levels: { ...a.external_levels, 17: lv } }, push);
+  return { ok: taps(push) && !taps(exp) && !taps({ ...push, tap: false }) && taps({ ...exp, tap: true })
+      && json(buildState(a, exp)) === plain && json(buildState(a, { ...push, tap: false })) === plain
+      && json(sortKeys({ ...on, external_levels: { ...on.external_levels, 17: l } })) === json(sortKeys({ ...engineState(a, s), external_levels: { ...a.external_levels, ...engineState(a, s).external_levels, 17: l } }))
+      && at(0, 0.55) === 11 && at(10, 0.5) === 15 && at(0, 1) === 20 && at(20, 1) === 20 && at(0, 0.01) === 1,
+    detail: `level ${l} → ${ext(a, push)}` };
+});
+await test('Tapping: your own rate from counted runs, kept on import, and a change leaves a followed plan', () => {
+  const a = imported.lvl30_exp.account, b = newBuild('e', 'exp', imported.lvl30_exp.stats, a);
+  const mine = { ...a, tap_share: 0.4, tap_from: { taps: 48, runs: 3 } };
+  return { ok: Math.abs(shareFrom(48, 3, 100) - 0.56) < 1e-9 && shareFrom(1, 100, 100) === 0.05 && shareFrom(999, 1, 100) === 1
+      && adoptLevels(mine, a).tap_share === 0.4 && !('tap_share' in adoptLevels(a, a))
+      && snapKey(a, b) !== snapKey(a, { ...b, tap: true }) && snapKey(a, b) !== snapKey(mine, b) && !/"ts"|"t":/.test(snapKey(a, b))
+      && startSnapshot(a, { ...b, tap: true }).tap === true };
+});
+await test('Tapping helps: more Exp, and stage push at least as likely', async () => {
+  const a = imported.lvl30_exp.account, b = newBuild('e', 'exp', imported.lvl30_exp.stats, a);
+  const [off, on] = [await buildRates(pool, a, b, 10000), await buildRates(pool, a, { ...b, tap: true }, 10000)];
+  return { ok: on.xp.value > off.xp.value * 1.03 && on.reach.value >= off.reach.value,
+    detail: `Exp ${(off.xp.value * 1000).toFixed(1)} → ${(on.xp.value * 1000).toFixed(1)} per 1,000 sec` };
 });
 
 await test('Crafting on the way: crafts come when affordable, stop at the goal’s average, and add up', () => {

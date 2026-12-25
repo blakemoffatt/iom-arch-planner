@@ -2,7 +2,7 @@
 // ranked by gain per unit spent within each currency. Shared seeds, adaptive sampling.
 import { compare, DEFAULTS, BLOCK } from './sim.js';
 import { Z99, COL } from './stats.js';
-import { engineState, unassigned } from './account.js';
+import { buildState, unassigned } from './account.js';
 import {
   STATS, UPGRADE_IDS, upgradeLock, upgradeCap, calculateUpgradeCost, ascTier, statCaps, upgradeName, nextStageUnlocks,
 } from './gamedata.js';
@@ -52,7 +52,7 @@ export function upgradeOptions(account, build, levels = 1, { peek = false } = {}
     if (!cost) continue;
     const acc = { ...account, upgrade_levels: { ...account.upgrade_levels, [id]: to } };
     out.push({ key: `u${id}+${levels}`, kind: 'upgrade', id, from, to, levels, name: upgradeName(id),
-      cost, state: engineState(acc, build.stats), ...(locked ? { locked } : {}) });
+      cost, state: buildState(acc, build), ...(locked ? { locked } : {}) });
   }
   return out;
 }
@@ -63,7 +63,7 @@ export function statOptions(account, build) {
   return STATS.filter((s) => caps[s] > 0 && (build.stats[s] | 0) < caps[s]).map((s) => ({
     key: `s${s}`, kind: 'stat', stat: s, from: build.stats[s] | 0, to: (build.stats[s] | 0) + 1, levels: 1,
     name: s, cost: { currency: 'stat', amount: 1 },
-    state: engineState(account, { ...build.stats, [s]: (build.stats[s] | 0) + 1 }),
+    state: buildState(account, { ...build, stats: { ...build.stats, [s]: (build.stats[s] | 0) + 1 } }),
   }));
 }
 
@@ -114,7 +114,7 @@ export async function rank(pool, account, build, goal, {
 } = {}) {
   // currency: only rank upgrades paid in this currency (the planner re-ranks just what it spent).
   const metric = goalMetric(goal, account);
-  const base = engineState(account, build.stats);
+  const base = buildState(account, build);
   const opts = [...(upgrades ? upgradeOptions(account, build, 1, { peek }).filter((o) => !currency || o.cost.currency === currency) : []),
     ...(stats ? statOptions(account, build) : [])];
   if (!opts.length) return { metric, rows: [], seedCap: maxSeeds, unassigned: unassigned(account, build) };

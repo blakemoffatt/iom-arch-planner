@@ -1,6 +1,6 @@
 // What a build earns: rates per banked second/hour, floors, and time to the next level.
 import { rate, reach, mean, COL } from './stats.js';
-import { engineState } from './account.js';
+import { buildState } from './account.js';
 import { expToNext } from './gamedata.js';
 
 export const RATE_SEEDS = 20000;
@@ -10,7 +10,7 @@ export const RATE_SEEDS = 20000;
  * Rates are per banked second (EXP) or per banked hour (fragments).
  */
 export async function buildRates(pool, account, build, n = RATE_SEEDS) {
-  const state = engineState(account, build.stats);
+  const state = buildState(account, build);
   const rows = await pool.rows(pool.prepare(state), n);
   const target = (account.current_max_floor | 0) + 1;
   const xp = rate(rows, COL.xp, n);

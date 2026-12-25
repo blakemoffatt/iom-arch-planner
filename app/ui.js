@@ -6,7 +6,7 @@ import {
   UPGRADE_COST_DATA,
 } from '../src/gamedata.js';
 import {
-  newAccount, newBuild, unassigned, overCap, engineState, fromOptimizerExport, accountDiffs,
+  newAccount, newBuild, unassigned, overCap, engineState, buildState, taps, tapShare, shareFrom, CROSSHAIR_SECONDS, fromOptimizerExport, accountDiffs,
   adoptLevels, guessGoal, ignoredExternals, IGNORED_EXTERNALS,
 } from '../src/account.js';
 import { makeCode, readText } from '../src/codes.js';
@@ -16,6 +16,7 @@ import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { nextTarget, targetOf, planContext, planLegs, HORIZON_CAP } from '../src/target.js';
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
+import { effects } from '../src/effects.js';
 import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice } from '../src/follow.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
@@ -469,7 +470,8 @@ function optimizePanel(a, b) {
   const staleNote = stale ? h('p', { class: 'warn small' }, 'This build’s stats or priority, or your levels or upgrades, changed since this ran. Tap Optimize to run it again.') : null;
   const runs = details(`opt-runs-${b.id}`, 'What it tried',
     o.runs.map((r) => h('p', { class: 'small' }, h('strong', {}, `From ${r.label}: `),
-      r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`).join(', ') : 'no clearly better move',
+      r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`).join(', ') : r.joined ? '' : 'no clearly better move',
+      r.joined ? `${r.moves.length ? ', then ' : ''}same search as from ${r.joined}` : '',
       ` → ${splitText(r.stats)}`, r.desc ? ` · ${gainText(r.desc, metric)} vs this build` : '')),
     h('p', { class: 'muted tiny' }, `${fmt(o.checked)} splits checked in ${fmt(o.ms / 1000, 1)} sec${o.timedOut ? ' (stopped at the time limit)' : ''}.`));
   if (!o.gain || !o.clear) {
@@ -499,7 +501,7 @@ function optimizePanel(a, b) {
         opt.jobs.delete(b.id);
         change(`Added ${name}`, (d) => {
           const src = d.builds.find((y) => y.id === b.id);
-          d.builds.splice(d.builds.indexOf(src) + 1, 0, newBuild(name.trim() || `${b.name} (optimized)`, b.goal, { ...o.best }, d.account));
+          d.builds.splice(d.builds.indexOf(src) + 1, 0, { ...newBuild(name.trim() || `${b.name} (optimized)`, b.goal, { ...o.best }, d.account), ...(src.tap !== undefined ? { tap: src.tap } : {}) });
         });
       } }, 'Save as new build'),
       close));
@@ -538,7 +540,9 @@ function buildCard(a, b) {
       Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === b.goal }, g.label)))),
     h('div', { class: 'checks' }, [['noPlan', 'Include in Plan'], ['noUpgrades', 'Show on Upgrades']].map(([k, l]) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: !b[k], onchange: (e) => change(`${b.name}: ${l} ${e.target.checked ? 'on' : 'off'}`,
-        (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l))),
+        (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l)),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: taps(b), onchange: (e) => change(`${b.name}: tapping crosshairs ${e.target.checked ? 'on' : 'off'}`,
+        (d) => { d.builds.find((x) => x.id === b.id).tap = e.target.checked; }, { quiet: true }) }), 'Tapping crosshairs')),
     needsOptimize(a, b) ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up since this split was optimized. Tap Optimize below to check it.'),
       h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.map((s) => STAT_LABELS[s] || s).join(', ')}`) : null,
@@ -560,7 +564,7 @@ function buildCard(a, b) {
       } }, 'Rename'),
       h('button', { class: 'secondary small-btn', onclick: () => change(`Copied ${b.name}`, (d) => {
         const src = d.builds.find((x) => x.id === b.id);
-        d.builds.splice(d.builds.indexOf(src) + 1, 0, { ...newBuild(`${src.name} (copy)`, src.goal, src.stats, d.account) });
+        d.builds.splice(d.builds.indexOf(src) + 1, 0, { ...newBuild(`${src.name} (copy)`, src.goal, src.stats, d.account), ...(src.tap !== undefined ? { tap: src.tap } : {}) });
       }) }, 'Copy'),
       h('button', { class: 'secondary small-btn danger', onclick: () => change(`Deleted ${b.name}`,
         (d) => { d.builds = d.builds.filter((x) => x.id !== b.id); }) }, 'Delete')));
@@ -589,7 +593,7 @@ function foldCard(id, cls, head, ...body) {
   return el;
 }
 
-const rateKey = (a, b) => getPool().prepare(engineState(a, b.stats)).hash + '|' + D().settings.rateSeeds
+const rateKey = (a, b) => getPool().prepare(buildState(a, b)).hash + '|' + D().settings.rateSeeds
   + '|' + a.current_exp + '|' + a.current_max_floor;
 
 function fillRates(b, el) {
@@ -617,7 +621,78 @@ function fillRates(b, el) {
       row('Average Run', fmt(show.runSeconds, 1), 'sec', null),
       row('Highest Stage', fmt(show.avgFloor, 2), 'average', null),
       row('Chance to Push Next Stage', pct(show.reach.value, 2), `stage ${show.reach.floor}`,
-        show.reach.value > 0 ? `${fmt(show.reach.half95 * 100, 2)} pts` : null, goal === 'floor'))));
+        show.reach.value > 0 ? `${fmt(show.reach.half95 * 100, 2)} pts` : null, goal === 'floor'))),
+    taps(b) ? h('p', { class: 'muted small tap-note' }, `Includes tapping about ${fmt(tapsPerRun(a, show))} crosshairs per run. `,
+      r ? h('button', { class: 'link small', onclick: () => setTapRate(b, r.runSeconds) }, 'Set from my runs') : null) : null,
+    tapPanel(a, b));
+}
+
+// ---- Crosshair tapping ---------------------------------------------------------------------
+const tapsPerRun = (a, r) => tapShare(a) * r.runSeconds / CROSSHAIR_SECONDS;
+
+/** Asks how many crosshairs you tapped over a few runs, and sets the share of them you hit. */
+async function setTapRate(b, runSeconds) {
+  const a = D().account, from = a.tap_from || {};
+  const field = (label, value) => h('label', { class: 'field' }, h('span', {}, label),
+    h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: value ?? '' }));
+  const count = field('Total crosshairs', from.taps), runs = field('Runs', from.runs);
+  const ok = await dialog('Your tapping rate', h('div', {},
+    h('p', { class: 'small' }, `Play a few runs on ${b.name} and count the crosshairs you tap. More runs give a better number.`),
+    h('div', { class: 'grid2' }, count, runs),
+    h('p', { class: 'muted tiny' }, 'Used for every build with Tapping crosshairs on.')),
+  [{ label: 'Cancel', value: '' }, ...(a.tap_share != null ? [{ label: 'Use the default', value: 'default' }] : []), { label: 'Save', value: 'ok', primary: true }]);
+  if (ok === 'default') { setAcc('Tapping rate: default', (x) => { delete x.tap_share; delete x.tap_from; }); return; }
+  if (ok !== 'ok') return;
+  const n = parseInt(count.querySelector('input').value, 10), m = parseInt(runs.querySelector('input').value, 10);
+  if (!(n > 0) || !(m > 0)) { toast('Enter the crosshairs tapped and the number of runs.', { undo: false }); return; }
+  setAcc('Tapping rate', (x) => { x.tap_share = Math.round(shareFrom(n, m, runSeconds) * 1000) / 1000; x.tap_from = { taps: n, runs: m }; });
+}
+
+const tapCmp = new Map();   // key → effects(no tapping → tapping), null while running, or { error }
+const tapStates = (a, b) => [engineState(a, b.stats), engineState(a, b.stats, tapShare(a))];
+const tapKey = (a, b) => [...tapStates(a, b).map((s) => getPool().prepare(s).hash), a.current_max_floor, D().settings.rateSeeds].join('|');
+
+/** What tapping does for a build, side by side. Worked out when opened; stage push builds start open. */
+function tapPanel(a, b) {
+  const id = `tap-${b.id}`, push = b.goal === 'floor';
+  const body = h('div', {});
+  const el = h('details', { class: 'tap-cmp', open: push ? !folded.has(id) : ui.open.has(id) }, h('summary', {}, 'What tapping crosshairs changes'), body);
+  const load = async () => {
+    const key = tapKey(a, b);
+    fillTapCmp(body, a, tapCmp.get(key));
+    if (tapCmp.get(key) !== undefined && !tapCmp.get(key)?.error) {
+      if (tapCmp.get(key) !== null) return;
+    } else {
+      tapCmp.set(key, null);
+      effects(getPool(), ...tapStates(a, b), D().settings.rateSeeds, (a.current_max_floor | 0) + 1)
+        .then((x) => tapCmp.set(key, x), (e) => { if (e instanceof Cancelled) tapCmp.delete(key); else tapCmp.set(key, { error: e.message }); })
+        .finally(() => document.dispatchEvent(new CustomEvent('tapcmp', { detail: key })));
+    }
+    // The card may have been redrawn by the time it's done: whichever copy is on the page fills itself.
+    const done = (e) => { if (e.detail !== key) return; document.removeEventListener('tapcmp', done); if (body.isConnected) fillTapCmp(body, a, tapCmp.get(key)); };
+    document.addEventListener('tapcmp', done);
+  };
+  el.addEventListener('toggle', () => {
+    if (push) {
+      if (el.open) folded.delete(id); else folded.add(id);
+      try { localStorage.setItem(FOLD_KEY, JSON.stringify([...folded])); } catch { /* not saved */ }
+    } else if (el.open) ui.open.add(id); else ui.open.delete(id);
+    if (el.open) load();   // also fires when it's drawn open
+  });
+  return el;
+}
+
+function fillTapCmp(el, a, x) {
+  if (!x) { put(el, h('p', { class: 'muted small' }, 'Simulating…')); return; }
+  if (x.error) { put(el, h('p', { class: 'warn small' }, `Simulation failed: ${x.error}`)); return; }
+  const row = (label, off, on, diff, half, text) => h('tr', {}, h('td', {}, label), h('td', { class: 'num' }, off), h('td', { class: 'num' }, on),
+    h('td', { class: `num ${diff == null || Math.abs(diff) <= half ? 'muted' : diff > 0 ? 'good' : 'bad'}` }, diff == null ? '' : `${diff < 0 ? '−' : '+'}${text(Math.abs(diff))}`));
+  const rate = (label, k) => row(label, fmt(x[k].base * 1000, 2), fmt(x[k].cand * 1000, 2), x[k].rel, x[k].relHalf95, (v) => `${fmt(v * 100, 1)}%`);
+  put(el, h('table', { class: 'cmp-table' },
+    h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'No tapping'), h('th', { class: 'num' }, 'Tapping'), h('th', { class: 'num' }, 'Change'))),
+    h('tbody', {}, rate('Exp', 'xp'), rate('Common', 'com'), rate('Rare', 'rare'), rate('Epic', 'epic'),
+      row(`Stage ${(a.current_max_floor | 0) + 1} chance`, pct(x.reach.base, 2), pct(x.reach.cand, 2), x.reach.diff, x.reach.half95, (v) => `${fmt(v * 100, 2)} pts`))),
+  h('p', { class: 'muted tiny' }, `Exp and fragments per 1,000 sec, stage chance per run. Assumes you hit ${fmt(tapShare(a) * 100)}% of crosshairs. How often they appear is a rough estimate, so treat this as a guide.`));
 }
 
 let ratesBusy = false;
@@ -657,7 +732,7 @@ const activeBuild = () => {
   const d = D();
   return d.builds.find((b) => b.id === d.activeBuildId) || d.builds[0] || null;
 };
-const rankKey = (a, builds) => [builds.map((b) => `${b.id}:${getPool().prepare(engineState(a, b.stats)).hash}:${b.goal}`).join(','),
+const rankKey = (a, builds) => [builds.map((b) => `${b.id}:${getPool().prepare(buildState(a, b)).hash}:${b.goal}`).join(','),
   D().settings.maxSeeds, a.current_max_floor].join('|');
 
 /** Ranks every build on its own goal; each row also carries its effect on every rate. */
@@ -927,7 +1002,7 @@ const planBuilds = (d) => { const bs = d.builds.filter((b) => !b.noPlan); return
 /** The idol goal counts unless it's unticked; then the Plan works as if none were set. */
 const planIdols = (d) => d.settings.planIdols !== false;
 const planGoals = (a, d) => (planIdols(d) ? a.idol_goals : {});
-const planKey = (a, d) => [planBuilds(d).map((b) => `${b.id}:${b.goal}:${getPool().prepare(engineState(a, b.stats)).hash}`).join(','),
+const planKey = (a, d) => [planBuilds(d).map((b) => `${b.id}:${b.goal}:${getPool().prepare(buildState(a, b)).hash}`).join(','),
   planKeys(d).join('+'), a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
   a.current_max_floor, JSON.stringify([planGoals(a, d), a.idols, a.idol_costs, a.obelisk_level])].join('|');
 
@@ -1176,6 +1251,12 @@ function pathTable(res, chosen) {
         h('td', { class: 'num' }, toGoal ? r.plan.end.level : r.leveled ? '✓' : `${fmt(r.levelPart * 100)}%`))))));
 }
 
+/** Which builds a plan assumes you tap crosshairs on, or null. */
+function tapNote(builds) {
+  const names = [...new Set(builds.filter((b) => b && taps(b)).map((b) => b.name))];
+  return names.length ? h('p', { class: 'muted small' }, `Assumes you tap crosshairs on ${names.join(' and ')}.`) : null;
+}
+
 function planTab() {
   const d = D(), a = d.account;
   if (!d.builds.length) return [h('section', { class: 'card' }, h('h2', {}, 'No builds yet'), h('p', { class: 'muted' }, 'Add or import a build first.'))];
@@ -1236,6 +1317,7 @@ function planTab() {
     h('p', { class: 'muted small target-kicker' }, 'Next target'), h('h2', { class: 'target-title' }, tg.title),
     tg.when ? h('p', { class: 'small' }, tg.when) : null,
     h('p', { class: 'target-how' }, pathHow(best)),
+    tapNote(best.legs.map((l) => d.builds.find((x) => x.id === l.build.id) || l.build)),
     whyPath(a, res).map((x) => h('p', { class: 'small' }, x)),
     lockedNote(best)));
 
@@ -1371,6 +1453,7 @@ function followView(d, a) {
     out.push(h('div', { class: 'fresh small row following' },
       h('span', {}, h('strong', {}, 'Active: '), `following ${f.build} · ${f.next >= n ? 'all steps done' : `step ${f.next + 1} of ${n}`}`),
       h('button', { class: 'link small', onclick: () => stopFollowing(false) }, 'Exit Active mode')));
+    out.push(tapNote([b]));
     if (ago > 2) {
       out.push(h('div', { class: 'warn small follow-bar' },
         h('p', {}, `Your last check-in was ${fmt(ago, ago < 10 ? 1 : 0)} hours ago. If the game kept running, check in before the next step.`),
@@ -1780,7 +1863,7 @@ function trackCard(a, d) {
     noteEl,
     h('div', { class: 'row wrap' },
       h('button', { disabled: !(open.banked - end.banked > 0), onclick: () => {
-        const entry = finishEntry(open, a, b || { name: open.build, stats: open.stats }, end, noteEl.value.trim());
+        const entry = finishEntry(open, a, b || { name: open.build, stats: open.stats, tap: open.tap }, end, noteEl.value.trim());
         change('Saved a result', (dd) => { dd.log.push(entry); dd.logOpen = null; });
       } }, open.banked - end.banked > 0 ? `Save result (${secs(open.banked - end.banked)} used)` : 'Lower your banked seconds to save'),
       h('button', { class: 'secondary', onclick: () => change('Stopped tracking', (dd) => { dd.logOpen = null; }) }, 'Discard')));
@@ -2208,8 +2291,10 @@ function helpTab() {
       h('p', {}, 'Times are in banked seconds: the Arch time a run uses up.'),
       h('h3', {}, 'Reading the numbers'),
       h('p', {}, 'The “±” after a number is its 95% range from the simulations. Every build is simulated on the same list of seeds, so the luck is the same for all of them and differences between builds are real.'),
+      h('h3', {}, 'Tapping crosshairs'),
+      h('p', {}, 'Each build has a Tapping crosshairs switch, on to begin with for the Stage push priority. It feeds the build’s rates, the optimizer, Upgrades and the Plan. Tap Set from my runs on a build to use your own count. The engine’s timing for crosshairs is a rough estimate, and gold ones are counted the way it counts auto-taps.'),
       h('h3', {}, 'Not modeled'),
-      h('p', {}, 'Manual crosshair taps. Also, the engine ignores Lynx Star, Kromak Statue, gilded W4 statues, World Quest 22 and Divine Challenges 14 and 17; if you have those, real rates are a bit higher.'),
+      h('p', {}, 'The engine ignores Lynx Star, Kromak Statue, gilded W4 statues, World Quest 22 and Divine Challenges 14 and 17; if you have those, real rates are a bit higher.'),
       h('h3', {}, 'Privacy'),
       h('p', {}, 'Everything is saved in this browser. If you turn on sync, a copy is also saved to your own Google script, and nowhere else.')),
     h('section', { class: 'card prose' }, h('h2', {}, 'Credit'),

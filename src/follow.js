@@ -18,6 +18,9 @@ export function snapKey(account, build) {
   return JSON.stringify({
     b: account.banked_seconds || 0, e: account.current_exp || 0, l: account.arch_level,
     h: account.holdings, u: account.upgrade_levels, s: build ? build.stats : null,
+    // Only once set, so plans followed before tapping existed still match.
+    ...(build && build.tap !== undefined ? { t: build.tap } : {}),
+    ...(account.tap_share != null ? { ts: account.tap_share } : {}),
   });
 }
 

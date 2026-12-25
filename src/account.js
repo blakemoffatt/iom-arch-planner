@@ -43,14 +43,33 @@ export function overCap(account, build) {
   return STATS.filter((s) => (build.stats[s] | 0) > caps[s]);
 }
 
+/** Seconds of game time between crosshairs in the engine (its author's rough estimate). */
+export const CROSSHAIR_SECONDS = 3.5;
+/** Share of the engine's crosshairs you hit when tapping them, unless you've set your own. */
+export const TAP_SHARE = 0.55;
+export const tapShare = (account) => account.tap_share ?? TAP_SHARE;
+/** Whether a build is played with crosshair tapping: its own setting, else only for stage push. */
+export const taps = (build) => build.tap ?? build.goal === 'floor';
+/** A tap share from crosshairs counted over a few runs of a known length, kept to 5%..100%. */
+export const shareFrom = (count, runs, runSeconds) => Math.min(1, Math.max(0.05, count * CROSSHAIR_SECONDS / (runs * runSeconds)));
+
+/** Engine input for a build as you play it, crosshair tapping included. */
+export const buildState = (account, build) => engineState(account, build.stats, taps(build) ? tapShare(account) : 0);
+
 /**
  * Engine input for one build, in the shape wasm_state_codec.packPlayerState expects.
  * Mirrors upstream OptimizerTab.jsx baseStateDict + engine_worker.js:
  * infernal bonus as a fraction, Geoduck (external 8) forced to 0 unless unlocked,
  * hades_idol_level from external 21.
+ * tap: share of crosshairs you hit by hand. External 17 is +5% crosshair auto-tap a level and
+ * nothing else, so extra levels of it stand in for tapping (what auto-tap misses, in 5% steps).
  */
-export function engineState(account, stats) {
+export function engineState(account, stats, tap = 0) {
   const ext = { ...account.external_levels };
+  if (tap > 0) {
+    const l = Math.max(0, ext[17] | 0);
+    if (l < 20) ext[17] = l + Math.max(1, Math.round(20 * tap * (1 - l / 20)));
+  }
   if (!account.geoduck_unlocked) ext[8] = 0;
   // As upstream: nothing your ascension or Hades can't have yet.
   const cards = {};
@@ -143,7 +162,8 @@ export function accountDiffs(cur, inc, upgradeName) {
 /** Copies the imported game levels onto an account, keeping its EXP, holdings and bank. */
 export function adoptLevels(cur, inc) {
   const keep = { current_exp: cur.current_exp, holdings: cur.holdings, banked_seconds: cur.banked_seconds,
-    obelisk_level: cur.obelisk_level ?? null, idols: cur.idols || {}, idol_costs: cur.idol_costs || {}, idol_goals: cur.idol_goals || {} };
+    obelisk_level: cur.obelisk_level ?? null, idols: cur.idols || {}, idol_costs: cur.idol_costs || {}, idol_goals: cur.idol_goals || {},
+    ...(cur.tap_share != null ? { tap_share: cur.tap_share, tap_from: cur.tap_from } : {}) };
   const hasHoldings = Object.values(inc.holdings).some((v) => v > 0);
   return { ...inc, ...keep, holdings: hasHoldings ? inc.holdings : cur.holdings,
     updated_at: new Date().toISOString() };
