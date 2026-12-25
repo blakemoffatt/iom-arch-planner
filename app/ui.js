@@ -16,7 +16,7 @@ import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
 import { nextTarget, targetOf, planContext, planLegs, HORIZON_CAP } from '../src/target.js';
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
-import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft } from '../src/follow.js';
+import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice } from '../src/follow.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { startSync, syncCard, syncChip, disconnect, syncOn } from './syncing.js';
@@ -1313,7 +1313,7 @@ function followLegs(f) {
   const used = f.used || 0, end = f.horizon;
   const phases = f.phases || (f.switchTo ? [{ buildId: f.buildId, from: 0, to: f.switchTo.at, avoid: f.avoid }, { buildId: f.switchTo.buildId, from: f.switchTo.at, to: end, avoid: f.avoid }]
     : [{ buildId: f.buildId, from: 0, to: end, avoid: f.avoid }]);
-  const switched = f.phases ? f.steps.slice(0, f.next).filter((s) => s.type === 'switch').length : 0;
+  const switched = f.phases ? f.steps.slice(f.phasesFrom || 0, f.next).filter((s) => s.type === 'switch').length : 0;
   // On the way to an idol goal: on until there's enough for it, however long that now takes.
   const need = Object.fromEntries(craftTypes(f).length ? openGoals(D().account).map((g) => [g.type, g.avg]) : []);
   if (Object.keys(need).length) {
@@ -1393,7 +1393,7 @@ function followView(d, a) {
           : h('p', {}, h('strong', {}, 'Your numbers changed the plan. '), stepLabel(f.alert.now) === stepLabel(f.alert.was) ? 'The steps after the next one are different now.' : `The next step is now ${stepLabel(f.alert.now)} (was ${stepLabel(f.alert.was)}).`),
         h('div', { class: 'row wrap' },
           h('button', { class: 'small-btn', onclick: () => change('Switched to the re-checked plan', (dd) => {
-            dd.follow = { ...dd.follow.alert.next, ...keepLog(dd.follow) };
+            dd.follow = { ...splice(dd.follow, dd.follow.alert.next), ...keepLog(dd.follow) };
           }) }, 'Use the new plan'),
           h('button', { class: 'secondary small-btn', onclick: () => change('Kept the plan', (dd) => { dd.follow.alert = null; }, { quiet: true }) }, 'Keep this plan'))));
     } else if (followUi.recheck === 'same') out.push(h('p', { class: 'muted tiny' }, 'Re-checked from your numbers: same next step.'));
@@ -1402,23 +1402,24 @@ function followView(d, a) {
     else if (followUi.recheck === 'replanned') out.push(h('p', { class: 'muted tiny' }, 'Re-planned with the new split.'));
   }
 
-  // Expected Plan Resources, with how your numbers compared at the last check-in.
-  const E = f.last ? shown(f, f.last.expected) : { bank: f.base.bank, level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
-  const dx = f.last ? diffs(f, f.last.expected, f.last.actual) : null;
-  const expCell = E.level !== f.base.level ? `L${E.level} · ${fmt(E.exp)}` : fmt(E.exp);
+  // Your numbers at the last check-in, with how they compared with the plan.
+  const Y = f.last ? shown(f, f.last.actual) : { bank: f.base.bank, level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
+  const dx = f.last ? diffs(f, f.last.expected, f.last.actual, f.last.from) : null;
+  const expCell = Y.level !== f.base.level ? `L${Y.level} · ${fmt(Y.exp)}` : fmt(Y.exp);
   const res = h('div', { class: 'table-wrap' }, h('table', { class: 'res-table' },
     h('thead', {}, h('tr', {}, [f.real ? 'Played sec' : 'Banked sec', 'Exp', 'Common', 'Rare', 'Epic'].map((x) => h('th', { class: 'num' }, x)))),
     h('tbody', {},
-      h('tr', {}, h('td', { class: 'num' }, fmt(f.real ? (f.last ? f.last.expected.t : 0) : E.bank)), h('td', { class: 'num' }, expCell),
-        ['com', 'rare', 'epic'].map((k) => h('td', { class: 'num' }, fmt(E.holdings[k], 2)))),
+      h('tr', {}, h('td', { class: 'num' }, fmt(f.real ? (f.used || 0) : Y.bank)), h('td', { class: 'num' }, expCell),
+        ['com', 'rare', 'epic'].map((k) => h('td', { class: 'num' }, fmt(Y.holdings[k], 2)))),
       dx ? h('tr', { class: 'diff' }, FOLLOW_KEYS.map((k) => diffCell(k, dx[k]))) : null)));
 
-  const t0 = Date.parse(f.checked) - (f.used || 0) * 1000;   // clock time at the plan's start
+  const used = f.used || 0;   // step times are shown from the last check-in
+  const t0 = Date.parse(f.checked) - used * 1000;   // clock time at the plan's start
   const rows = f.steps.map((s, i) => {
     const done = i < f.next, now = i === f.next && !off;
     const label = s.type === 'buy' ? 'Buy & check in' : s.type === 'craft' ? 'Craft & check in' : s.type === 'switch' ? 'Switch & check in' : s.type === 'level' ? 'Level up & check in' : 'Placed';
     const clock = f.real && !done ? h('div', { class: 'tiny muted' }, `~${new Date(t0 + s.t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`) : null;
-    return h('div', { class: `step-row ${s.type === 'switch' ? 'switch' : ''} ${done ? 'done' : ''}` }, h('div', { class: 'step-t num' }, s.t < 0.5 ? 'now' : secs(s.t), clock),
+    return h('div', { class: `step-row ${s.type === 'switch' ? 'switch' : ''} ${done ? 'done' : ''}` }, h('div', { class: 'step-t num' }, done ? '' : s.t - used < 0.5 ? 'now' : secs(s.t - used), clock),
       h('div', { class: 'step-what' },
         h('strong', {}, s.type === 'buy' ? [nameEl(s.id), ` ${s.from}→${s.to}`] : s.type === 'craft' ? craftTitle(s) : s.type === 'switch' ? `Switch to ${s.build}` : s.type === 'level' ? `Level ${s.level}` : `Place a point in ${STAT_LABELS[s.stat]}`),
         h('div', { class: 'muted tiny' }, s.type === 'switch' ? `Respec from ${s.from} (free) · ${splitText((d.builds.find((y) => y.id === s.buildId) || { stats: {} }).stats)}` : s.type === 'buy' ? `${cost(s.cost)} · ` : s.type === 'craft' ? craftNote(s) : s.type === 'level' && s.stat ? `New point in ${STAT_LABELS[s.stat]} · ` : '',
@@ -1430,13 +1431,13 @@ function followView(d, a) {
 
   out.push(h('section', { class: 'card' + (off ? ' stale' : '') },
     h('h2', {}, `Timeline: ${f.build}`),
-    h('p', { class: 'small' }, h('strong', {}, 'Expected Plan Resources'),
-      h('span', { class: 'muted' }, f.last ? ' · under them, how your numbers compared at the last check-in' : ' · your numbers when you started following')),
+    h('p', { class: 'small' }, h('strong', {}, 'Your numbers'),
+      h('span', { class: 'muted' }, f.last ? ' at the last check-in · under them, how they compare with what the plan expected' : ' when you started following')),
     res,
-    h('p', { class: 'muted tiny' }, f.real ? 'No banked time: times are seconds of real-time play from the start of this plan (or its last re-plan), with the clock time you’d get there.'
-      : 'Times are seconds of your bank from the start of this plan (or its last re-plan).'),
+    h('p', { class: 'muted tiny' }, f.real ? `No banked time: times are seconds of real-time play from ${f.last ? 'your last check-in' : 'the start'}, with the clock time you’d get there.`
+      : `Times are banked seconds from ${f.last ? 'your last check-in' : 'the start'}.`),
     rows.length ? rows : h('p', { class: 'muted' }, 'Nothing to buy in this stretch.'),
-    h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(f.horizon)),
+    h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(Math.max(0, f.horizon - used))),
       h('div', { class: 'step-what' }, h('strong', {}, f.toGoal ? 'Idol goal reached (on average)' : f.end.level > f.base.level ? `Level ${f.end.level} reached` : 'End of stretch'),
         h('div', { class: 'muted tiny' }, `Level ${f.end.level}, ${fmt(f.end.exp)} Exp · `,
           ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(f.end.holdings[k], 2)}`).join(' · '))), h('span')),
@@ -1447,7 +1448,7 @@ function followView(d, a) {
     details('follow-help', 'How Active mode works',
       h('p', { class: 'small' }, 'When you buy the next upgrade in game, tap Buy & check in. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
       craftTypes(f).length ? h('p', { class: 'small' }, 'Craft & check in also asks which idols you got, for the types in your goal. If one of them was an idol you’re after, the plan is re-checked and offers a shorter one. When the goal is met, Active mode ends and the next target is planned. Unlucky so far when the steps run out? Check in and plan again for the rest.') : null,
-      h('p', { class: 'small' }, 'After each check-in the plan is re-checked from your numbers in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
+      h('p', { class: 'small' }, 'After each check-in the plan carries on from your numbers: the times are how much longer each step takes from there. It’s also re-checked in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
       h('p', { class: 'small' }, 'Each check-in is saved to the Log right away, so nothing is lost if you never exit. If a check-in shows more than your banked time could have earned (the game ran in real time), it’s left out of the Log, and the Log starts a new entry from there.'),
       f.real ? h('p', { class: 'small' }, 'With no banked time, the plan runs in real time. Check-ins fill in the seconds played from the clock since your last check-in; change it if the game wasn’t running all that time.') : null,
       h('p', { class: 'small' }, 'Overshot a step (let the time run past it)? That’s fine: your numbers are compared with what the plan expects for the banked time you actually used, so the extra time doesn’t count as ahead or behind.'),
@@ -1511,8 +1512,8 @@ function followCheckIn(i) {
         stepper(g.own[i.id], (x) => { g.own[i.id] = x; idolRows(g); check(); }, { min: was, max: i.cap, label: i.name }));
     }), h('label', { class: 'field' }, h('span', {}, `Next ${label} craft cost`), costIn)));
   }
-  const prevE = f.last ? f.last.expected : expectedAt(f, 0);
-  const prevA = f.last ? f.last.actual : expectedAt(f, 0);
+  // The plan carries on from your numbers at the last check-in, so that's where both start.
+  const prevA = f.anchor ? P[f.anchor.done] : expectedAt(f, 0);
   const field = (label, get, set, int) => {
     const input = h('input', { type: 'number', inputmode: int ? 'numeric' : 'decimal', step: int ? 1 : 'any', min: 0, value: get() });
     input.addEventListener('input', () => { const x = int ? parseInt(input.value, 10) : parseFloat(input.value); if (Number.isFinite(x)) { set(Math.max(0, x)); check(); } });
@@ -1539,7 +1540,7 @@ function followCheckIn(i) {
     // extra time's earnings don't read as being ahead. Bought early? Compare at the step itself.
     const atStep = at ? expectedAt(f, done) : null;
     E = !at ? expectedAt(f, f.next, A.t) : A.t > atStep.t ? expectedAt(f, done, A.t) : atStep;
-    rt = realTimeGains(f, prevE, prevA, E, A);
+    rt = realTimeGains(f, prevA, prevA, E, A);
     warnEl.hidden = !rt;
     if (rt) warnEl.textContent = `You gained more ${rt.key === 'xp' ? 'Exp' : CURRENCY_LABELS[rt.key]} (${fmt(rt.actual, rt.key === 'xp' ? 0 : 2)}) than ${fmt(Math.max(0, A.t - prevA.t))} sec of banked time should give (about ${fmt(rt.expected, rt.key === 'xp' ? 0 : 2)}). Looks like the game also ran in real time, so this one is left out of the Log.`;
     if (!touched) countBox.checked = !rt;
@@ -1590,11 +1591,15 @@ function followCheckIn(i) {
       if (s && s.type === 'level' && s.stat) bb.stats[s.stat] += 1;
       x.updated_at = now;
       F.next = done;
-      F.last = { expected: E, actual: A, at: now, step: i, counted };
+      F.last = { expected: E, actual: A, from: prevA, at: now, step: i, counted };
       F.checked = now;
       F.clock = (F.clock || 0) + Math.max(0, A.t - (F.used || 0));
       F.used = A.t;
       F.alert = null;
+      // The done step says what you really crafted.
+      const made = craft ? idols.find((g) => g.n) : null, n = made ? craftedNow(made) : 0;
+      if (n > 0) F.steps[i] = { ...F.steps[i], n, cost: { ...craft.cost, amount: craftSpend(a, made.type, n) } };
+      if (!end) Object.assign(F, rebase(F, done, { t: A.t, level: v.level, exp: v.exp, holdings: v.holdings }));
       const label = end ? 'end of the plan' : s ? stepLabel(s) : 'check-in';
       if (counted) {
         F.segSteps = [...(F.segSteps || []), { label, seconds: A.t, expected: shown(F, E), actual: { bank: v.bank, level: v.level, exp: v.exp, holdings: { ...v.holdings } } }];
@@ -1662,11 +1667,15 @@ async function recheckFollow({ adopt = false, got = '' } = {}) {
       const now = next.steps[0] || null, was = cur.steps[cur.next] || null;
       if (adopt) {
         change(adopt === 'crafted' ? 'Re-planned from your crafts' : 'Re-planned with the new split', (dd) => {
-          dd.follow = { ...next, ...keepLog(dd.follow), split: null };
+          dd.follow = { ...splice(dd.follow, next), ...keepLog(dd.follow), split: null };
         }, { quiet: true });
         f.snap = D().follow.snap;
         followUi.recheck = adopt === 'crafted' ? 'crafted' : 'replanned';
-      } else if (!got && sameNext(next.steps, cur.steps.slice(cur.next), sameStep)) followUi.recheck = 'same';
+      } else if (!got && sameNext(next.steps, cur.steps.slice(cur.next), sameStep)) {
+        // The same way on: take its times and the steps after, which come from your numbers.
+        change('Re-checked the plan', (dd) => { dd.follow = { ...splice(dd.follow, next), ...keepLog(dd.follow) }; }, { quiet: true });
+        followUi.recheck = 'same';
+      }
       else change('Re-checked the plan', (dd) => { dd.follow.alert = { now, was, next, ...(got ? { got, eta: goal && p.reachedAt != null ? p.end.t : null } : {}) }; }, { quiet: true });
     }
     if (adopt) return;   // the split was just chosen
@@ -2254,6 +2263,13 @@ store.subscribe(() => {
   setTimeout(() => { renderQueued = false; render(); }, 0);
 });
 startSync({ h, put, dialog, toast, render, openSettings: () => { ui.tab = 'settings'; render(); } });
+// Plans followed before 2026-12-25.1 kept the original times after a check-in: carry on from your numbers.
+if (D().follow && D().follow.last && !D().follow.anchor && !followOff(D())) {
+  change('Updated the plan from your last check-in', (d) => {
+    const F = d.follow, v = shown(F, F.last.actual);
+    Object.assign(F, rebase(F, F.next, { t: F.used || 0, level: v.level, exp: v.exp, holdings: v.holdings }));
+  }, { quiet: true });
+}
 render();
 startUpdates({
   isBusy: () => !!(planState.running || optBusy() || rank.running || followUi.running),

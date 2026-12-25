@@ -12,7 +12,7 @@ import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
-import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft } from '../src/follow.js';
+import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice } from '../src/follow.js';
 import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
@@ -412,6 +412,43 @@ await test('Active mode: expected numbers per step, overshoot reads as on plan, 
       && sameStep(p.steps[0], { type: 'buy', id: 9, to: 22 }) && !sameStep(p.steps[0], { type: 'buy', id: 9, to: 23 })
       && snapKey(acc, b) !== snapKey(acc2, b),
     detail: `after step: ${JSON.stringify(e1)}; overshoot diffs ${JSON.stringify(Object.fromEntries(Object.entries(dx).map(([k, x]) => [k, +x.diff.toFixed(6)])))}; real-time: ${rt ? `${rt.key} ${rt.actual} vs ${rt.expected}` : 'none'}` };
+});
+
+await test('Active mode: after a check-in the plan carries on from your numbers', () => {
+  const near = (x, y, e = 1e-3) => Math.abs(x - y) < e;
+  const must = (ok, what) => { if (!ok) throw new Error(what); };
+  const acc = { banked_seconds: 80000, arch_level: 30, current_exp: 0, holdings: { com: 5, rare: 1, epic: 0 }, upgrade_levels: {} };
+  // 0.01 Common and 0.001 Rare per sec: 100 Common at 9,500 sec, 50 Common at 14,500, 21 Rare at 20,000.
+  const at = (t, com, rare) => ({ level: 30, exp: t * 0.01, holdings: { com, rare, epic: 0 } });
+  const p = { steps: [{ t: 9500, type: 'buy', id: 9, from: 1, to: 2, cost: { currency: 'com', amount: 100 }, after: at(9500, 0, 10.5) },
+    { t: 14500, type: 'buy', id: 9, from: 2, to: 3, cost: { currency: 'com', amount: 50 }, after: at(14500, 0, 15.5) },
+    { t: 20000, type: 'buy', id: 15, from: 1, to: 2, cost: { currency: 'rare', amount: 21 }, after: at(20000, 55, 0) }],
+  end: { t: 30000, ...at(30000, 155, 10) } };
+  const f = newFollow(acc, { id: 'r', name: 'Rare', stats: {} }, p, { horizon: 30000, level: 31 });
+  // Bought the first after only 2,000 sec, with 48 Common left over and 11 Rare.
+  const g = { ...rebase(f, 1, { t: 2000, level: 30, exp: 95, holdings: { com: 48, rare: 11, epic: 0 } }), next: 1, used: 2000 };
+  must(near(g.steps[1].t, 2200), `2 more Common takes 200 sec, not ${g.steps[1].t - 2000}`);
+  must(near(g.steps[2].t, 12000), 'and 10 more Rare takes 10,000');
+  must(near(g.steps[2].after.holdings.com, 98) && near(g.end.holdings.rare, 18) && g.end.t === 30000, 'holdings follow, and the stretch keeps its end');
+  const E = shown(g, expectedAt(g, 1));
+  must(near(E.bank, 78000) && near(E.holdings.com, 48) && near(E.exp, 95), 'the plan is at your numbers');
+  // On the plan's rates from there: nothing ahead or behind, and nothing looks like real time.
+  const from = expectedAt(g, 1), E2 = expectedAt(g, 2), A2 = actualPoint(g, { bank: 77800, level: 30, exp: 97, holdings: { com: 0, rare: 11.2, epic: 0 } }, E2.spent);
+  const dx = diffs(g, E2, A2, from);
+  must(['bank', 'xp', 'com', 'rare'].every((k) => near(dx[k].diff, 0)) && !realTimeGains(g, from, from, E2, A2), 'the next check-in compares from there');
+  // Checked in without buying, and slower than planned.
+  const slow = rebase(f, 0, { t: 9500, level: 30, exp: 60, holdings: { com: 60, rare: 6, epic: 0 } });
+  must(near(slow.steps[0].t, 13500), 'behind: later');
+  must(rebase({ ...f, base: { ...f.base, bank: 15000 }, end: { ...f.end, t: 15000 } }, 0, { t: 9500, level: 30, exp: 60, holdings: { com: 60, rare: 6, epic: 0 } }).steps.length === 1, 'steps past the bank are dropped');
+  // Leveling up: the Exp still needed, at the plan's rate.
+  const lv = newFollow(acc, { id: 'r', name: 'Rare', stats: {} }, { steps: [{ t: expToNext(30) / 0.5, type: 'level', level: 31, after: { level: 31, exp: 0, holdings: acc.holdings } }], end: { t: 60000, level: 31, exp: 60000 * 0.5 - expToNext(30), holdings: acc.holdings } }, { horizon: 60000, level: 31 });
+  const up = rebase(lv, 0, { t: 100, level: 30, exp: expToNext(30) - 50, holdings: acc.holdings });
+  must(near(up.steps[0].t, 200) && up.steps[0].after.level === 31, 'level up');
+  // A re-plan joins on after the steps done.
+  const again = splice(g, { ...newFollow({ ...acc, banked_seconds: 78000, holdings: { com: 48, rare: 11, epic: 0 } }, { id: 'r', name: 'Rare', stats: {} }, { steps: [{ ...p.steps[1], t: 200 }], end: { t: 28000, ...at(30000, 278, 39) } }, { horizon: 28000, level: 31 }), phases: [{ buildId: 'r', from: 0, to: 28000 }] });
+  must(again.steps.length === 2 && again.steps[1].t === 2200 && again.horizon === 30000 && again.next === 1 && again.phases[0].from === 2000 && near(expectedAt(again, 1).bank, 78000), 'joined on');
+  must(legsLeft([{ buildId: 'r', from: 0, to: 1000 }], -500, 0)[0].seconds === 1500, 'a bank that grew leaves more time');
+  return { ok: true, detail: 'next step 200 sec away instead of 12,500' };
 });
 
 await test('Active mode with no banked time: seconds played drive the comparison', () => {

@@ -60,12 +60,16 @@ export function legsLeft(phases, used, switched) {
   let i = 0;
   for (let n = switched; n > 0 && i < phases.length - 1; i++) if (phases[i + 1].buildId !== phases[i].buildId) n--;
   const rest = phases.slice(i);
-  const left = rest.map((x, k) => ({ buildId: x.buildId, avoid: x.avoid || [], focus: x.focus || [], seconds: Math.max(0, x.to - Math.max(used, k ? x.from : 0)) }));
+  // (used can be below 0: the bank grew past where it started.)
+  const left = rest.map((x, k) => ({ buildId: x.buildId, avoid: x.avoid || [], focus: x.focus || [], seconds: Math.max(0, x.to - (k ? Math.max(used, x.from) : used)) }));
   // Keep the build you're on first even when its time is up: the switch is still to be made.
   return left.filter((x, k) => x.seconds > 0 || (k === 0 && left[1] && left[1].buildId !== x.buildId));
 }
 
-/** Expected positions: index 0 is the start, i + 1 is right after step i, and the last is the end. */
+/**
+ * Expected positions: index 0 is the start, i + 1 is right after step i, and the last is the end.
+ * After a check-in, the one you're at (`anchor`) is your actual numbers.
+ */
 export function points(f) {
   const out = [{ t: 0, xpTot: 0, gross: { ...f.base.holdings }, spent: pick({}) }];
   const spent = pick({});
@@ -79,7 +83,82 @@ export function points(f) {
     out.push(at(s.t, a.level, a.exp, a.holdings));
   }
   out.push(at(f.end.t, f.end.level, f.end.exp, f.end.holdings));
+  const n = f.anchor;
+  if (n && out[n.done]) {
+    const gross = Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, n.holdings[k] + out[n.done].spent[k]]));
+    out[n.done] = { ...out[n.done], t: n.t, xpTot: expBetween(f.base.level, f.base.exp, n.level, n.exp), gross };
+  }
   return out;
+}
+
+/**
+ * The followed plan carried on from your actual numbers at a check-in. now: { t (seconds used),
+ * level, exp, holdings }; done: steps done. The steps left keep their order and the plan's rates,
+ * and move to when you'd really get to them.
+ */
+export function rebase(f, done, now) {
+  const P = points(f);
+  const segs = f.steps.concat([null]).map((s, i) => {
+    const a = P[i], b = P[i + 1], dt = b.t - a.t;
+    return dt > 1e-6 ? { xp: (b.xpTot - a.xpTot) / dt, frag: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, (b.gross[k] - a.gross[k]) / dt])) } : null;
+  });
+  // A step at the same moment as the one before it has no rate of its own: use the nearest one.
+  const none = { xp: 0, frag: pick({}) };
+  const rateOf = (i) => segs.slice(i).find(Boolean) || segs.slice(0, i).reverse().find(Boolean) || none;
+  const holdings = pick(now.holdings);
+  const anchor = { done, t: now.t, level: now.level, exp: now.exp, holdings };
+  const spent = { ...P[done].spent };
+  let t = now.t, xpTot = expBetween(f.base.level, f.base.exp, now.level, now.exp);
+  const gross = Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, holdings[k] + spent[k]]));
+  const go = (r, dt) => { t += dt; xpTot += r.xp * dt; for (const k of FOLLOW_FRAGS) gross[k] += r.frag[k] * dt; };
+  const here = () => { const v = shown(f, { bank: 0, xpTot, gross, spent }); return { level: v.level, exp: v.exp, holdings: v.holdings }; };
+  const steps = f.steps.map((s, i) => {
+    if (i < done) return s;
+    const r = rateOf(i), plannedGap = Math.max(0, P[i + 1].t - P[i].t);
+    const wait = (need, rate) => (need <= 1e-9 ? 0 : rate > 0 ? need / rate : plannedGap);
+    let dt = plannedGap;
+    if ((s.type === 'buy' || s.type === 'craft') && s.cost && s.cost.currency in spent) {
+      const k = s.cost.currency;
+      dt = wait(spent[k] + s.cost.amount - gross[k], r.frag[k]);
+      go(r, dt);
+      spent[k] += s.cost.amount;
+    } else if (s.type === 'level') {
+      const need = expBetween(f.base.level, f.base.exp, s.level, 0);
+      dt = wait(need - xpTot, r.xp);
+      go(r, dt);
+      xpTot = Math.max(xpTot, need + 1e-6);
+    } else {
+      // A build switch is planned for a set time.
+      if (s.type === 'switch') dt = Math.max(0, P[i + 1].t - t);
+      go(r, dt);
+    }
+    return { ...s, t, after: here() };
+  });
+  // To an idol goal, it ends when that's reached; otherwise when the stretch does.
+  const n = f.steps.length, tail = P[n + 1].t - P[n].t;
+  const endT = f.toGoal ? t + (done > n ? 0 : tail) : Math.max(f.end.t, t);
+  go(rateOf(n), endT - t);
+  const out = { ...f, anchor, steps, horizon: Math.round(endT), end: { t: endT, ...here() } };
+  // Nothing past the end of the bank.
+  if (f.real || endT <= f.base.bank + 1.5) return out;
+  const keep = Math.max(done, steps.filter((s) => s.t <= f.base.bank).length);
+  if (done > keep || keep >= n) return out;
+  const E = shown(out, expectedAt(out, keep, f.base.bank));
+  return { ...out, toGoal: false, horizon: Math.round(f.base.bank), steps: steps.slice(0, keep), end: { t: f.base.bank, level: E.level, exp: E.exp, holdings: E.holdings } };
+}
+
+/**
+ * A plan made from the account as it is now (`next`, from newFollow), joined onto the steps already
+ * done in `f`, so its place, its start and what was done so far carry on.
+ */
+export function splice(f, next) {
+  const used = f.used || 0, later = (x) => ({ ...x, t: x.t + used });
+  return {
+    ...f, ...next, base: f.base, started: f.started, checked: f.checked, real: f.real, used, last: f.last, next: f.next,
+    steps: [...f.steps.slice(0, f.next), ...next.steps.map(later)], end: later(next.end), horizon: Math.round(next.horizon + used),
+    phases: (next.phases || []).map((x) => ({ ...x, from: x.from + used, to: x.to + used })), phasesFrom: f.next, switchTo: null,
+    anchor: { done: f.next, t: used, level: next.base.level, exp: next.base.exp, holdings: { ...next.base.holdings } }, alert: null,
+  };
 }
 
 /**
@@ -119,16 +198,17 @@ export function shown(f, p) {
 
 /**
  * Actual minus expected, as an amount and a share of what the plan expected so far:
- * bank (more left = better), Exp and each fragment (more = better).
+ * bank (more left = better), Exp and each fragment (more = better). from: the position the plan was
+ * last carried on from (the start, or the check-in before this one).
  */
-export function diffs(f, E, A) {
+export function diffs(f, E, A, from = { t: 0, xpTot: 0, gross: f.base.holdings }) {
   const rel = (d, of) => (of > 0 ? d / of : null);
   const out = {
     // Time: getting there with less used is better (more bank left, or sooner in real time).
-    bank: { diff: E.t - A.t, rel: rel(E.t - A.t, E.t) },
-    xp: { diff: A.xpTot - E.xpTot, rel: rel(A.xpTot - E.xpTot, E.xpTot) },
+    bank: { diff: E.t - A.t, rel: rel(E.t - A.t, E.t - from.t) },
+    xp: { diff: A.xpTot - E.xpTot, rel: rel(A.xpTot - E.xpTot, E.xpTot - from.xpTot) },
   };
-  for (const k of FOLLOW_FRAGS) out[k] = { diff: A.gross[k] - E.gross[k], rel: rel(A.gross[k] - E.gross[k], E.gross[k] - f.base.holdings[k]) };
+  for (const k of FOLLOW_FRAGS) out[k] = { diff: A.gross[k] - E.gross[k], rel: rel(A.gross[k] - E.gross[k], E.gross[k] - from.gross[k]) };
   return out;
 }
 
