@@ -150,6 +150,32 @@ export function rebase(f, done, now) {
   return { ...out, toGoal: false, horizon: Math.round(f.base.bank), steps: steps.slice(0, keep), end: { t: f.base.bank, level: E.level, exp: E.exp, holdings: E.holdings } };
 }
 
+/** How many of the next steps are upgrades you can buy right now with what you hold, one after another. */
+export function buysNow(f, account) {
+  const left = { ...account.holdings };
+  let n = 0;
+  for (const s of f.steps.slice(f.next)) {
+    if (s.type !== 'buy' || !s.cost || s.t - (f.used || 0) >= 0.5) break;
+    const c = s.cost.currency;
+    if ((left[c] || 0) < s.cost.amount - 0.005) break;   // amounts are kept to 2 places
+    left[c] -= s.cost.amount;
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Buys the next step on the spot (changes `account` and returns the follow): nothing is earned and no
+ * time passes, so only its cost and level change. The Log picks the purchase up at the next check-in.
+ */
+export function buyStep(f, account) {
+  const s = f.steps[f.next], c = s.cost.currency, left = Math.max(0, (account.holdings[c] || 0) - s.cost.amount);
+  account.holdings = { ...account.holdings, [c]: c === 'gems' ? Math.floor(left) : Math.round(left * 100) / 100 };
+  account.upgrade_levels = { ...account.upgrade_levels, [s.id]: Math.max(account.upgrade_levels[s.id] | 0, s.to) };
+  const done = f.next + 1;
+  return { ...rebase(f, done, { t: f.used || 0, level: account.arch_level, exp: account.current_exp || 0, holdings: account.holdings }), next: done, alert: null };
+}
+
 /**
  * A plan made from the account as it is now (`next`, from newFollow), joined onto the steps already
  * done in `f`, so its place, its start and what was done so far carry on.

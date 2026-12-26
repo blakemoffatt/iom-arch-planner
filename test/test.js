@@ -12,7 +12,7 @@ import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
-import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice } from '../src/follow.js';
+import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep } from '../src/follow.js';
 import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
@@ -489,6 +489,21 @@ await test('Active mode: after a check-in the plan carries on from your numbers'
   must(again.steps.length === 2 && again.steps[1].t === 2200 && again.horizon === 30000 && again.next === 1 && again.phases[0].from === 2000 && near(expectedAt(again, 1).bank, 78000), 'joined on');
   must(legsLeft([{ buildId: 'r', from: 0, to: 1000 }], -500, 0)[0].seconds === 1500, 'a bank that grew leaves more time');
   return { ok: true, detail: 'next step 200 sec away instead of 12,500' };
+});
+
+await test('Active mode: upgrades affordable now are bought on the spot, with only cost and level changing', () => {
+  const near = (x, y) => Math.abs(x - y) < 1e-6;
+  const acc = { banked_seconds: 5000, arch_level: 30, current_exp: 100, holdings: { com: 8, rare: 1, epic: 0 }, upgrade_levels: { 9: 1 } };
+  const buy = (t, from, amount, com) => ({ t, type: 'buy', id: 9, from, to: from + 1, cost: { currency: 'com', amount }, after: { level: 30, exp: 100 + t * 0.01, holdings: { com, rare: 1 + t * 0.001, epic: 0 } } });
+  // 0.01 Common per sec: two now, the third 400 sec away.
+  const p = { steps: [buy(0, 1, 3, 5), buy(0, 2, 4, 1), buy(400, 3, 5, 0)], end: { t: 1000, level: 30, exp: 110, holdings: { com: 6, rare: 2, epic: 0 } } };
+  let f = newFollow(acc, { id: 'r', name: 'Rare', stats: {} }, p, { horizon: 1000, level: 31 });
+  const n = [buysNow(f, acc), buysNow(f, { ...acc, holdings: { ...acc.holdings, com: 5 } })];
+  f = buyStep(f, acc); n.push(buysNow(f, acc)); f = buyStep(f, acc); n.push(buysNow(f, acc));
+  const E = shown(f, expectedAt(f, 2));
+  return { ok: json(n) === json([2, 1, 1, 0]) && f.next === 2 && acc.holdings.com === 1 && acc.holdings.rare === 1 && acc.upgrade_levels[9] === 3
+      && acc.banked_seconds === 5000 && acc.current_exp === 100 && near(f.steps[2].t, 400) && f.last === null
+      && near(E.bank, 5000) && near(E.exp, 100) && near(E.holdings.com, 1) && near(f.end.holdings.com, 6), detail: `buyable now: ${n.join(', ')}` };
 });
 
 await test('Active mode with no banked time: seconds played drive the comparison', () => {

@@ -17,7 +17,7 @@ import { nextTarget, targetOf, planContext, planLegs, HORIZON_CAP } from '../src
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
 import { effects } from '../src/effects.js';
-import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice } from '../src/follow.js';
+import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, buysNow, buyStep } from '../src/follow.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { startSync, syncCard, syncChip, disconnect, syncOn } from './syncing.js';
@@ -117,8 +117,8 @@ function toast(msg, { undo = true } = {}) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 10000);
 }
-const change = (label, fn, { quiet = false } = {}) => {
-  store.change(label, fn);
+const change = (label, fn, { quiet = false, background = false } = {}) => {
+  store.change(label, fn, { background });
   if (!quiet) toast(label);
 };
 
@@ -1486,7 +1486,7 @@ function followView(d, a) {
   }
 
   // Your numbers at the last check-in, with how they compared with the plan.
-  const Y = f.last ? shown(f, f.last.actual) : { bank: f.base.bank, level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
+  const Y = f.anchor ? { ...f.anchor, bank: f.base.bank - f.anchor.t } : f.last ? shown(f, f.last.actual) : { bank: f.base.bank, level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
   const dx = f.last ? diffs(f, f.last.expected, f.last.actual, f.last.from) : null;
   const expCell = Y.level !== f.base.level ? `L${Y.level} · ${fmt(Y.exp)}` : fmt(Y.exp);
   const res = h('div', { class: 'table-wrap' }, h('table', { class: 'res-table' },
@@ -1498,9 +1498,10 @@ function followView(d, a) {
 
   const used = f.used || 0;   // step times are shown from the last check-in
   const t0 = Date.parse(f.checked) - used * 1000;   // clock time at the plan's start
+  const quick = off ? 0 : buysNow(f, a);   // steps to buy on the spot, no check-in
   const rows = f.steps.map((s, i) => {
     const done = i < f.next, now = i === f.next && !off;
-    const label = s.type === 'buy' ? 'Buy & check in' : s.type === 'craft' ? 'Craft & check in' : s.type === 'switch' ? 'Switch & check in' : s.type === 'level' ? 'Level up & check in' : 'Placed';
+    const label = s.type === 'buy' ? (i < f.next + quick ? 'Buy' : 'Buy & check in') : s.type === 'craft' ? 'Craft & check in' : s.type === 'switch' ? 'Switch & check in' : s.type === 'level' ? 'Level up & check in' : 'Placed';
     const clock = f.real && !done ? h('div', { class: 'tiny muted' }, `~${new Date(t0 + s.t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`) : null;
     return h('div', { class: `step-row ${s.type === 'switch' ? 'switch' : ''} ${done ? 'done' : ''}` }, h('div', { class: 'step-t num' }, done ? '' : s.t - used < 0.5 ? 'now' : secs(s.t - used), clock),
       h('div', { class: 'step-what' },
@@ -1509,13 +1510,13 @@ function followView(d, a) {
           s.fx ? fxLine(s.fx, b && b.goal) : '')),
       done ? h('span', { class: 'muted tiny' }, '✓ done')
         : h('button', { class: (now ? '' : 'secondary ') + 'small-btn', disabled: !now,
-          onclick: () => (s.type === 'point' ? followPlaced(i) : followCheckIn(i)) }, label));
+          onclick: () => (s.type === 'point' ? followPlaced(i) : quick ? followBuy() : followCheckIn(i)) }, label));
   });
 
   out.push(h('section', { class: 'card' + (off ? ' stale' : '') },
     h('h2', {}, `Timeline: ${f.build}`),
     h('p', { class: 'small' }, h('strong', {}, 'Your numbers'),
-      h('span', { class: 'muted' }, f.last ? ' at the last check-in · under them, how they compare with what the plan expected' : ' when you started following')),
+      h('span', { class: 'muted' }, f.last ? ' at the last check-in · under them, how they compare with what the plan expected' : f.next > 0 ? ' now' : ' when you started following')),
     res,
     h('p', { class: 'muted tiny' }, f.real ? `No banked time: times are seconds of real-time play from ${f.last ? 'your last check-in' : 'the start'}, with the clock time you’d get there.`
       : `Times are banked seconds from ${f.last ? 'your last check-in' : 'the start'}.`),
@@ -1529,7 +1530,7 @@ function followView(d, a) {
       f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check the plan') : null,
       f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & plan the next target') : null),
     details('follow-help', 'How Active mode works',
-      h('p', { class: 'small' }, 'When you buy the next upgrade in game, tap Buy & check in. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
+      h('p', { class: 'small' }, 'Upgrades you can afford right now just say Buy: one tap adds the upgrade and takes off its cost. For later ones, tap Buy & check in when you buy them in game. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
       craftTypes(f).length ? h('p', { class: 'small' }, 'Craft & check in also asks which idols you got, for the types in your goal. If one of them was an idol you’re after, the plan is re-checked and offers a shorter one. When the goal is met, Active mode ends and the next target is planned. Unlucky so far when the steps run out? Check in and plan again for the rest.') : null,
       h('p', { class: 'small' }, 'After each check-in the plan carries on from your numbers: the times are how much longer each step takes from there. It’s also re-checked in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
       h('p', { class: 'small' }, 'Each check-in is saved to the Log right away, so nothing is lost if you never exit. If a check-in shows more than your banked time could have earned (the game ran in real time), it’s left out of the Log, and the Log starts a new entry from there.'),
@@ -1546,6 +1547,19 @@ function followPlaced(i) {
     F.next = i + 1;
     F.snap = snapKey(d.account, b);
   });
+}
+
+/** Buys a step you can afford right now: no check-in, as nothing else has changed. */
+function followBuy() {
+  const s = D().follow.steps[D().follow.next];
+  change(`Bought ${upgradeLabel(s.id)} ${s.to} for ${cost(s.cost)}`, (d) => {
+    d.follow = buyStep(d.follow, d.account);
+    d.account.updated_at = new Date().toISOString();
+    d.follow.snap = snapKey(d.account, followBuild(d));
+  });
+  // Re-check once the last of them is bought. One already running was for the numbers before this.
+  if (followUi.running) followUi.again = true;
+  else if (!buysNow(D().follow, D().account)) recheckFollow();
 }
 
 /** Buy & check in (step i), or a check-in between steps (i = null). */
@@ -1751,15 +1765,15 @@ async function recheckFollow({ adopt = false, got = '' } = {}) {
       if (adopt) {
         change(adopt === 'crafted' ? 'Re-planned from your crafts' : 'Re-planned with the new split', (dd) => {
           dd.follow = { ...splice(dd.follow, next), ...keepLog(dd.follow), split: null };
-        }, { quiet: true });
+        }, { quiet: true, background: true });
         f.snap = D().follow.snap;
         followUi.recheck = adopt === 'crafted' ? 'crafted' : 'replanned';
       } else if (!got && sameNext(next.steps, cur.steps.slice(cur.next), sameStep)) {
         // The same way on: take its times and the steps after, which come from your numbers.
-        change('Re-checked the plan', (dd) => { dd.follow = { ...splice(dd.follow, next), ...keepLog(dd.follow) }; }, { quiet: true });
+        change('Re-checked the plan', (dd) => { dd.follow = { ...splice(dd.follow, next), ...keepLog(dd.follow) }; }, { quiet: true, background: true });
         followUi.recheck = 'same';
       }
-      else change('Re-checked the plan', (dd) => { dd.follow.alert = { now, was, next, ...(got ? { got, eta: goal && p.reachedAt != null ? p.end.t : null } : {}) }; }, { quiet: true });
+      else change('Re-checked the plan', (dd) => { dd.follow.alert = { now, was, next, ...(got ? { got, eta: goal && p.reachedAt != null ? p.end.t : null } : {}) }; }, { quiet: true, background: true });
     }
     if (adopt) return;   // the split was just chosen
     // The stat split: only moves that are clear and worth at least SPLIT_MIN_GAIN.
@@ -1772,13 +1786,16 @@ async function recheckFollow({ adopt = false, got = '' } = {}) {
     change('Checked the stat split', (dd) => {
       dd.follow.split = worth ? { stats: { ...o.best }, from: { ...o.start }, gain: o.gain, goal: b.goal,
         metric: { type: o.metric.type, label: o.metric.label } } : null;
-    }, { quiet: true });
+    }, { quiet: true, background: true });
     if (!worth && followUi.recheck === 'same') followUi.recheck = 'same+split';
   } catch (e) {
     if (!(e instanceof Cancelled)) console.error('Re-check failed', e);
   } finally {
     followUi.running = false;
-    if (ui.tab === 'plan') render();
+    const again = followUi.again;
+    followUi.again = false;
+    if (again && D().follow) recheckFollow({ adopt, got });
+    else if (ui.tab === 'plan') render();
   }
 }
 

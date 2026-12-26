@@ -53,10 +53,11 @@ const notify = () => listeners.forEach((fn) => fn(data));
 
 /**
  * Changes the data. `fn` edits a copy in place. Returns the label, which the caller can show in
- * an Undo toast. Every change can be undone, toast or not.
+ * an Undo toast. Every change can be undone, toast or not. `background`: not something you did
+ * (a re-check), so Undo takes it back along with your last change.
  */
-export function change(label, fn) {
-  history.push({ label, json: JSON.stringify(data) });
+export function change(label, fn, { background = false } = {}) {
+  history.push({ label, json: JSON.stringify(data), background });
   if (history.length > MAX_UNDO) history.shift();
   const draft = JSON.parse(JSON.stringify(data));
   fn(draft);
@@ -73,7 +74,8 @@ export function replaceAll(label, next) {
 export const canUndo = () => history.length > 0;
 
 export function undo() {
-  const h = history.pop();
+  let h = history.pop();
+  while (h && h.background && history.length) h = history.pop();
   if (!h) return null;
   data = JSON.parse(h.json);
   save();
