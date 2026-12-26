@@ -137,9 +137,9 @@ export function rebase(f, done, now) {
     }
     return { ...s, t, after: here() };
   });
-  // To an idol goal, it ends when that's reached; otherwise when the stretch does.
+  // To an idol goal or a level-up, it ends when that's reached; otherwise when the bank does.
   const n = f.steps.length, tail = P[n + 1].t - P[n].t;
-  const endT = f.toGoal ? t + (done > n ? 0 : tail) : Math.max(f.end.t, t);
+  const endT = f.toGoal || (n && f.steps[n - 1].type === 'level' && tail < 2) ? t + (done > n ? 0 : tail) : Math.max(f.end.t, t);
   go(rateOf(n), endT - t);
   const out = { ...f, anchor, steps, horizon: Math.round(endT), end: { t: endT, ...here() } };
   // Nothing past the end of the bank.

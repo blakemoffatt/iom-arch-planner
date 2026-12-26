@@ -10,7 +10,7 @@ import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
-import { nextTarget, targetOf, planContext, planLegs } from '../src/target.js';
+import { nextTarget, targetOf, planContext, planLegs, planToLevel } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
 import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep } from '../src/follow.js';
 import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
@@ -250,15 +250,35 @@ const must = (ok, what) => { if (!ok) throw new Error(what); };
 await test('Next target: fragment gain decides, levels count through their stat point, switches are tried', async () => {
   const t0 = performance.now(), res = await target(), ms = performance.now() - t0;
   const best = res.paths[0], fast = Math.min(...Object.values(res.levelAt));
-  must(Math.abs(res.horizon - fast) < 1 && res.levelAt.e < res.levelAt.r, 'stretch is the fastest build’s level time');
+  must(res.levelAt.e < res.levelAt.r && res.horizon > fast && best.leveled, 'the stretch is long enough for the winner to level, not just the fastest build');
   must(Math.abs(Object.values(res.weights).reduce((x, y) => x + y, 0) - 1) < 1e-9 && res.weights.rare > res.weights.epic, 'weights add to 1, and barely-earned Epic counts for less');
   must(res.pointValue > 0 && res.aim === 'frags', 'the stat point is worth something');
   must(best.legs[0].build.id === 'r' && best.score >= Math.max(...res.paths.filter((x) => x.legs.length === 1).map((x) => x.score)), 'Rare build wins though the EXP build levels sooner');
   must(res.paths.some((x) => x.legs.length === 2), 'switching was tried');
-  for (const x of res.paths) must(Math.abs(x.plan.end.t - res.horizon - 1) < 1, 'every path covers the stretch');
-  const exp = res.paths.find((x) => x.id === 'e@1');
-  must(exp.leveled && Math.abs(exp.levelValue) < 0.002, 'a level reached is measured, not counted twice');
+  for (const x of res.paths) {
+    const last = x.plan.steps[x.plan.steps.length - 1];
+    must(last.type === 'level' && last.level === 31 && Math.abs(last.t - x.plan.end.t) < 1 && Math.abs(x.levelAt - x.plan.end.t) < 1 && Math.abs(x.legs[x.legs.length - 1].to - x.plan.end.t) < 1, `${x.id} runs to its own level-up`);
+    must(x.plan.steps.every((s) => s.type !== 'switch' || s.t < x.levelAt), 'and has no switch after it');
+  }
+  must(new Set(res.paths.map((x) => x.legs.map((l) => l.build.id).join())).size === res.paths.length, 'no path listed twice');
+  const exp = res.paths.find((x) => x.legs.length === 1 && x.legs[0].build.id === 'e');
+  must(exp.leveled && exp.plan.end.t < best.plan.end.t && exp.levelValue < res.pointValue && exp.score < best.score, 'the EXP build ends sooner, and only its progress to the level after that is counted as part of a level');
   return { ok: true, detail: `${(ms / 1000).toFixed(1)} s, ${res.tried} paths; ${best.id} ${(best.score * 100).toFixed(1)}% vs EXP ${(exp.score * 100).toFixed(1)}%` };
+});
+await test('Plans end at the level-up, or with the bank; a re-check follows the level when it moves', async () => {
+  const short = await target({}, { bank: 3000 });
+  must(short.horizon === 3000 && short.paths.every((x) => Math.abs(x.plan.end.t - 3000) < 1 && x.plan.end.level === 30), 'a short bank ends first');
+  const a = { ...imported.lvl30_exp.account, banked_seconds: 400000 }, ctx = await planContext(pool, a, planBuilds2, { rateSeeds: 10000, maxSeeds: 10000 });
+  const p = await planToLevel(ctx, [{ buildId: 'r', seconds: 100 }], 31, 400000);
+  must(p.reachedAt > 100 && p.end.level === 31 && Math.abs(p.end.t - p.reachedAt) < 1, 'the last build runs as long as it takes');
+  const two = await planToLevel(ctx, [{ buildId: 'e', seconds: 1000 }, { buildId: 'r', seconds: 1 }], 31, 400000);
+  must(two.legs.length === 2 && Math.abs(two.legs[0].to - 1000) < 1 && two.end.level === 31, 'and the ones before keep their time');
+  // Checked in with less Exp than planned: the end moves with the level-up.
+  const f = newFollow(a, planBuilds2[1], p, { horizon: Math.round(p.end.t), level: 31 });
+  const at = expectedAt(f, 0, 1), g = rebase(f, 0, { t: 1, level: 30, exp: a.current_exp, holdings: a.holdings });
+  const lv = g.steps[g.steps.length - 1];
+  must(lv.type === 'level' && Math.abs(g.end.t - lv.t) < 1.5 && g.end.t > f.end.t && at.t === 1, 'the end stays at the level-up');
+  return { ok: true, detail: `bank ${short.horizon} s; level at ${Math.round(p.end.t)} s` };
 });
 await test('Next target: a close idol goal means saving, a far one means improving first', async () => {
   const near = await target({ idol_goals: { apollo: 8 } }, { bank: 10000 });
