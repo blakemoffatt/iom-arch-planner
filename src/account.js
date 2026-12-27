@@ -50,8 +50,6 @@ export const TAP_SHARE = 0.55;
 export const tapShare = (account) => account.tap_share ?? TAP_SHARE;
 /** Whether a build is played with crosshair tapping: its own setting, else only for stage push. */
 export const taps = (build) => build.tap ?? build.goal === 'floor';
-/** A tap share from crosshairs counted over a few runs of a known length, kept to 5%..100%. */
-export const shareFrom = (count, runs, runSeconds) => Math.min(1, Math.max(0.05, count * CROSSHAIR_SECONDS / (runs * runSeconds)));
 
 /** Engine input for a build as you play it, crosshair tapping included. */
 export const buildState = (account, build) => engineState(account, build.stats, taps(build) ? tapShare(account) : 0);
@@ -163,7 +161,7 @@ export function accountDiffs(cur, inc, upgradeName) {
 export function adoptLevels(cur, inc) {
   const keep = { current_exp: cur.current_exp, holdings: cur.holdings, banked_seconds: cur.banked_seconds,
     obelisk_level: cur.obelisk_level ?? null, idols: cur.idols || {}, idol_costs: cur.idol_costs || {}, idol_goals: cur.idol_goals || {},
-    ...(cur.tap_share != null ? { tap_share: cur.tap_share, tap_from: cur.tap_from } : {}) };
+    ...(cur.tap_share != null ? { tap_share: cur.tap_share } : {}) };
   const hasHoldings = Object.values(inc.holdings).some((v) => v > 0);
   return { ...inc, ...keep, holdings: hasHoldings ? inc.holdings : cur.holdings,
     updated_at: new Date().toISOString() };

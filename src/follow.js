@@ -14,6 +14,18 @@ const pick = (h, keys = FRAG_KEYS) => Object.fromEntries(keys.map((k) => [k, (h 
 /** The fragments a followed plan keeps track of. (Ones started before 2026-12-27.4: Common, Rare and Epic.) */
 export const fragsOf = (f) => FRAG_KEYS.filter((k) => k in f.base.holdings);
 
+// ---- What the game shows ----------------------------------------------------------------------
+// From 100 fragments it drops the decimals, and from 100,000 banked seconds it shows "100k". So
+// that's as closely as a number you type can be compared with the plan's.
+const fragUnit = (x) => (x >= 100 ? 1 : 0.01), bankUnit = (x) => (x >= 100000 ? 1000 : 1);
+const near = (x, unit) => (unit < 1 ? Math.round(x / unit) / Math.round(1 / unit) : Math.round(x / unit) * unit);
+/** Fragments held, and banked seconds, rounded the way the game shows them. */
+export const gameFrag = (x) => near(x, fragUnit(x));
+export const gameBank = (x) => near(x, bankUnit(x));
+/** What you typed, or the number expected if the game wouldn't show a difference between them. */
+export const settleFrag = (typed, expected) => (Math.abs(typed - expected) < fragUnit(Math.max(typed, expected)) ? expected : typed);
+export const settleBank = (typed, expected) => (Math.abs(typed - expected) < bankUnit(Math.max(typed, expected)) ? expected : typed);
+
 /** Changes in any of these (or in the build's stats) mean you've left the plan. */
 export function snapKey(account, build) {
   return JSON.stringify({
@@ -201,7 +213,8 @@ export function expectedAt(f, done, used = null) {
   const prev = P[done];
   const bankAt = (t) => (f.real ? 0 : f.base.bank - t);
   if (used == null) return { ...prev, bank: bankAt(prev.t) };
-  const nxt = P[Math.min(done + 1, P.length - 1)];
+  // The next point that's later: steps at the same moment say nothing about what you earn.
+  const nxt = P.slice(done + 1).find((p) => p.t > prev.t + 1e-6) || P[Math.min(done + 1, P.length - 1)];
   const span = nxt.t - prev.t;
   const x = span > 0 ? Math.max(0, (used - prev.t) / span) : 0;
   const lerp = (p, q) => p + (q - p) * x;
@@ -218,6 +231,12 @@ export function actualPoint(f, v, spent) {
     t: f.real ? v.played : f.base.bank - v.bank, bank: f.real ? 0 : v.bank, xpTot: expBetween(f.base.level, f.base.exp, v.level, v.exp),
     gross: Object.fromEntries(fragsOf(f).map((k) => [k, (v.holdings[k] || 0) + spent[k]])), spent: { ...spent },
   };
+}
+
+/** An expected position with what was earned since `from` multiplied by `boost` ({ xp, com, … }), e.g. for tapping crosshairs. */
+export function boosted(from, p, boost) {
+  const up = (a, b, m = 1) => a + (b - a) * m;
+  return { ...p, xpTot: up(from.xpTot, p.xpTot, boost.xp), gross: Object.fromEntries(Object.keys(p.gross).map((k) => [k, up(from.gross[k] || 0, p.gross[k], boost[k])])) };
 }
 
 /** A position as level, Exp and fragments held. */
@@ -253,13 +272,16 @@ export function realTimeGains(f, prevE, prevA, newE, newA) {
   const used = newA.t - prevA.t;
   const dt = newE.t - prevE.t;
   const level = shown(f, newA).level;
+  // Banked time the game shows as "120k" could be up to 1,000 sec off, and 100+ fragments up to 1.
+  const loose = Math.max(newA.bank, prevA.bank ?? f.base.bank - prevA.t) >= 100000 ? 1000 : 0;
+  const slack = (k) => 1 + (Math.max(newA.gross[k] - newA.spent[k], prevA.gross[k] - prevA.spent[k]) >= 100 ? 1 : 0);
   const checks = [
     { key: 'xp', exp: newE.xpTot - prevE.xpTot, act: newA.xpTot - prevA.xpTot, slack: 0.05 * expToNext(level) },
-    ...['com', 'rare'].map((k) => ({ key: k, exp: newE.gross[k] - prevE.gross[k], act: newA.gross[k] - prevA.gross[k], slack: 1 })),
+    ...['com', 'rare'].map((k) => ({ key: k, exp: newE.gross[k] - prevE.gross[k], act: newA.gross[k] - prevA.gross[k], slack: slack(k) })),
   ];
   let worst = null;
   for (const c of checks) {
-    const expected = dt > 0 ? Math.max(0, c.exp) / dt * Math.max(0, used) : 0;
+    const expected = dt > 0 ? Math.max(0, c.exp) / dt * (Math.max(0, used) + loose) : 0;
     const over = c.act - expected;
     if (over > Math.max(0.5 * expected, c.slack) && (!worst || over / Math.max(expected, c.slack) > worst.score)) {
       worst = { key: c.key, actual: c.act, expected, score: over / Math.max(expected, c.slack) };

@@ -409,3 +409,9 @@ label.check.muted { opacity: .55; }
 .path-table tr.best td:first-child { background: var(--ok-soft); }
 /* (Not see-through: the other columns slide under it.) */
 .rank-table tr.locked td:first-child { opacity: 1; color: var(--muted); }
+
+/* Banked seconds, with a k button for thousands */
+.with-k { display: flex; gap: 6px; }
+.with-k input { flex: 1; min-width: 0; }
+.with-k .k-btn { width: auto; flex: none; margin: 0; padding: 0 12px; }
+.tap-in { margin: 10px 0; }

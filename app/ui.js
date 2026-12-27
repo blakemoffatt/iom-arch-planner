@@ -6,7 +6,7 @@ import {
   FRAG_KEYS, fragsFor, upgradesFrom,
 } from '../src/gamedata.js';
 import {
-  newAccount, newBuild, unassigned, overCap, engineState, buildState, taps, tapShare, shareFrom, CROSSHAIR_SECONDS, fromOptimizerExport, accountDiffs,
+  newAccount, newBuild, unassigned, overCap, engineState, buildState, taps, tapShare, TAP_SHARE, CROSSHAIR_SECONDS, fromOptimizerExport, accountDiffs,
   adoptLevels, guessGoal, ignoredExternals, IGNORED_EXTERNALS,
 } from '../src/account.js';
 import { makeCode, readText } from '../src/codes.js';
@@ -17,10 +17,12 @@ import { nextTarget, targetOf, planContext, planLegs, planToLevel, HORIZON_CAP, 
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
 import { effects } from '../src/effects.js';
-import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf } from '../src/follow.js';
+import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
+import { crosshairRate, useCounts, shareOf, tapBoost, withTaps } from '../src/crosshairs.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { startSync, syncCard, syncChip, disconnect, syncOn } from './syncing.js';
+import { newId } from '../src/account.js';
 import { LOG_KEYS, startSnapshot, purchasesSince, finishEntry, quickEntry, predict, summarize } from '../src/log.js';
 
 // ---- small helpers ------------------------------------------------------------------------
@@ -65,10 +67,12 @@ const relRange = (half, value) => {
 /** The fragment types to show for an account: Legendary, Mythic and Divine only once they matter. */
 const shownFrags = (a) => fragsFor(a, IDOL_TYPES.filter((t) => shownIdols(a, t).some((i) => ((a.idol_goals || {})[i.id] | 0) > 0)));
 /** Holdings boxes: every fragment type shown, and Gems. */
-const holdingFields = (a) => [...shownFrags(a), 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
+const holdingFields = (a) => [...shownFrags(a), 'gems'].map((k) => numberField(CURRENCY_LABELS[k], gameFrag(a.holdings[k] || 0),
   (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }));
 /** "Common 12.00 · Rare 3.40 · …" */
-const fragList = (keys, holdings) => keys.map((k) => `${CURRENCY_LABELS[k]} ${fmt(holdings[k] || 0, 2)}`).join(' · ');
+const fragList = (keys, holdings) => keys.map((k) => `${CURRENCY_LABELS[k]} ${held(holdings[k])}`).join(' · ');
+/** Fragments held, as the game shows them: whole numbers from 100. */
+const held = (x) => fmt(gameFrag(x || 0), x >= 100 ? 0 : 2);
 /** Options for a build's priority: farming only what the account can earn (or the one already picked). */
 const goalOptions = (a, goal) => Object.entries(GOALS).filter(([k]) => k === goal || !FRAG_KEYS.includes(k) || shownFrags(a).includes(k))
   .map(([k, g]) => h('option', { value: k, selected: k === goal }, g.label));
@@ -160,7 +164,7 @@ function dialog(title, body, buttons) {
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['account', 'Account'], ['builds', 'Builds'], ['upgrades', 'Upgrades'], ['plan', 'Plan'], ['log', 'Log'], ['settings', 'Settings'], ['help', 'Help']]
+    ? [['account', 'Account'], ['builds', 'Builds'], ['upgrades', 'Upgrades'], ['plan', 'Plan'], ['log', 'Log'], ['crosshairs', 'Crosshairs'], ['settings', 'Settings'], ['help', 'Help']]
     : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
 }
 
@@ -632,7 +636,7 @@ function fillRates(b, el) {
       row('Chance to Push Next Stage', pct(show.reach.value, 2), `stage ${show.reach.floor}`,
         show.reach.value > 0 ? `${fmt(show.reach.half95 * 100, 2)} pts` : null, goal === 'floor'))),
     taps(b) ? h('p', { class: 'muted small tap-note' }, `Includes tapping about ${fmt(tapsPerRun(a, show))} crosshairs per run. `,
-      r ? h('button', { class: 'link small', onclick: () => setTapRate(b, r.runSeconds) }, 'Set from my runs') : null) : null,
+      r ? h('button', { class: 'link small', onclick: () => addCount(b) }, 'Add a count from my runs') : null) : null,
     tapPanel(a, b));
 }
 
@@ -640,21 +644,67 @@ function fillRates(b, el) {
 const tapsPerRun = (a, r) => tapShare(a) * r.runSeconds / CROSSHAIR_SECONDS;
 
 /** Asks how many crosshairs you tapped over a few runs, and sets the share of them you hit. */
-async function setTapRate(b, runSeconds) {
-  const a = D().account, from = a.tap_from || {};
-  const field = (label, value) => h('label', { class: 'field' }, h('span', {}, label),
-    h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: value ?? '' }));
-  const count = field('Total crosshairs', from.taps), runs = field('Runs', from.runs);
-  const ok = await dialog('Your tapping rate', h('div', {},
-    h('p', { class: 'small' }, `Play a few runs on ${b.name} and count the crosshairs you tap. More runs give a better number.`),
-    h('div', { class: 'grid2' }, count, runs),
-    h('p', { class: 'muted tiny' }, 'Used for every build with Tapping crosshairs on.')),
-  [{ label: 'Cancel', value: '' }, ...(a.tap_share != null ? [{ label: 'Use the default', value: 'default' }] : []), { label: 'Save', value: 'ok', primary: true }]);
-  if (ok === 'default') { setAcc('Tapping rate: default', (x) => { delete x.tap_share; delete x.tap_from; }); return; }
+/** Changes your crosshair counts and the rate that comes from them, without leaving a plan you're following that it doesn't touch. */
+function changeCounts(label, fn, opts) {
+  change(label, (d) => {
+    const f = d.follow, b = f && d.builds.find((x) => x.id === f.buildId);
+    const on = b && snapKey(d.account, b) === f.snap && !d.builds.some((x) => taps(x) && (x.id === b.id || f.steps.some((s) => s.buildId === x.id)));
+    fn(d);
+    useCounts(d);
+    if (on) f.snap = snapKey(d.account, b);
+  }, opts);
+}
+
+/** Adds crosshairs counted over some runs (or seconds) to your rate. */
+async function addCount(first = null) {
+  const d = D(), a = d.account;
+  const build = h('select', {}, d.builds.map((x) => h('option', { value: x.id, selected: first ? x.id === first.id : taps(x) }, x.name)));
+  const field = (label, ph = '') => h('label', { class: 'field' }, h('span', {}, label), h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: '', placeholder: ph }));
+  const tapped = field('Tapped'), missed = field('Missed', 'if you counted'), runs = field('Runs'), time = field('Or banked sec used');
+  const num = (el) => { const x = parseInt(el.querySelector('input').value, 10); return Number.isFinite(x) && x >= 0 ? x : null; };
+  const ok = await dialog('Add a crosshair count', h('div', {},
+    h('p', { class: 'small' }, 'Watch a few whole runs and count the crosshairs you tap, and the ones you miss because the block breaks first. It’s added to your earlier counts, so your rate gets more accurate.'),
+    h('label', { class: 'field' }, h('span', {}, 'Build'), build),
+    h('div', { class: 'grid2' }, tapped, missed, runs, time)),
+  [{ label: 'Cancel', value: '' }, { label: 'Add', value: 'ok', primary: true }]);
   if (ok !== 'ok') return;
-  const n = parseInt(count.querySelector('input').value, 10), m = parseInt(runs.querySelector('input').value, 10);
-  if (!(n > 0) || !(m > 0)) { toast('Enter the crosshairs tapped and the number of runs.', { undo: false }); return; }
-  setAcc('Tapping rate', (x) => { x.tap_share = Math.round(shareFrom(n, m, runSeconds) * 1000) / 1000; x.tap_from = { taps: n, runs: m }; });
+  const n = num(tapped), m = num(missed), r = num(runs), b = d.builds.find((x) => x.id === build.value);
+  let seconds = num(time);
+  if (n == null || !(n + (m || 0) > 0) || !(r > 0 || seconds > 0) || !b) { toast('Enter the crosshairs, and the runs or banked seconds used.', { undo: false }); return; }
+  if (!(seconds > 0)) {
+    try { seconds = r * (ui.rates.get(rateKey(a, b)) || await buildRates(getPool(), a, b, d.settings.rateSeeds)).runSeconds; }
+    catch (e) { toast(`Couldn’t work out how long a run takes: ${e.message}`, { undo: false }); return; }
+  }
+  changeCounts('Added a crosshair count', (dd) => dd.crosshairs.push({ id: newId(), date: new Date().toISOString().slice(0, 10), source: 'runs', build: b.name, ...(r > 0 ? { runs: r } : {}), seconds: Math.round(seconds), tapped: n, missed: m, whole: true }));
+}
+
+function crosshairsTab() {
+  const d = D(), counts = d.crosshairs, r = crosshairRate(counts), mine = d.settings.tapMine !== false, w = r.spawn;
+  const row = (label, value, note) => h('div', { class: 'rate' }, h('span', {}, label), h('span', { class: 'num' }, value, note ? h('span', { class: 'muted tiny' }, ` ${note}`) : null));
+  const one = (x) => fmt(x, x < 10 ? 1 : 0);
+  return [
+    h('section', { class: 'card' }, h('h2', {}, 'Your crosshairs'),
+      r.n || w ? null : h('p', { class: 'muted small' }, 'No counts yet. Add one here, or enter crosshairs when you check in on a plan. Each one makes your rate more accurate.'),
+      row('One appears every', w ? `${one(w.every)} sec` : '–', w ? `(${one(w.low)} to ${Number.isFinite(w.high) ? one(w.high) : '?'})` : 'needs a count with misses'),
+      row('You hit', w ? pct(w.hit, 0) : '–', w ? `±${fmt(w.hitHalf * 100)}` : null),
+      row('You tap, per 1,000 sec', r.tapped ? fmt(r.tapped / r.seconds * 1000) : '–', r.half ? `±${fmt(Math.min(1, r.half) * 100)}%` : null),
+      r.n ? h('p', { class: 'muted tiny' }, `From ${fmt(r.seconds)} sec of watching, ${r.n} count${r.n > 1 ? 's' : ''}.`) : null,
+      h('button', { onclick: () => addCount() }, 'Add a count')),
+    h('section', { class: 'card' }, h('h2', {}, 'In the simulations'),
+      h('label', { class: 'choice' }, h('input', { type: 'checkbox', checked: mine, disabled: r.share == null,
+        onchange: (e) => changeCounts(e.target.checked ? 'Using your crosshair rate' : 'Using the default crosshair rate', (dd) => { dd.settings.tapMine = e.target.checked; }, { quiet: true }) }),
+      h('span', {}, 'Use my rate for builds with Tapping crosshairs on')),
+      h('p', { class: 'small' }, `Now: you tap about ${fmt(tapShare(d.account) / CROSSHAIR_SECONDS * 1000)} crosshairs per 1,000 sec${r.share == null || !mine ? ' (the default)' : ''}.`),
+      r.raw > 1 ? h('p', { class: 'warn small' }, `You tap more than the simulation has (one every ${CROSSHAIR_SECONDS} sec), so it counts as tapping all of them. Real gains from tapping may be higher.`) : null,
+      h('p', { class: 'muted tiny' }, `The engine always has one crosshair every ${CROSSHAIR_SECONDS} sec. What decides your gains is how many you tap, so that’s what your counts change.`)),
+    h('section', { class: 'card' }, h('h2', {}, 'Counts'),
+      counts.length ? counts.slice().reverse().map((c) => h('div', { class: 'log-entry' },
+        h('div', { class: 'row' }, h('strong', {}, `${fmt(c.tapped)} tapped${c.missed != null ? `, ${fmt(c.missed)} missed` : ''}`),
+          c.whole ? null : h('span', { class: 'chip chip-muted' }, 'not in your rate')),
+        h('p', { class: 'muted tiny' }, [c.date, c.source === 'checkin' ? 'plan check-in' : c.runs ? `${fmt(c.runs)} run${c.runs > 1 ? 's' : ''}` : 'counted by time', c.build, secs(c.seconds)].filter(Boolean).join(' · ')),
+        h('button', { class: 'secondary small-btn danger', onclick: () => changeCounts('Deleted a crosshair count', (dd) => { dd.crosshairs = dd.crosshairs.filter((x) => x.id !== c.id); }) }, 'Delete')))
+        : h('p', { class: 'muted' }, 'No counts yet.')),
+  ];
 }
 
 const tapCmp = new Map();   // key → effects(no tapping → tapping), null while running, or { error }
@@ -1301,7 +1351,7 @@ function planTab() {
   const inputs = foldCard('plan-inputs', '',
     [h('h2', {}, 'This bank'), h('span', { class: 'muted small' }, a.banked_seconds > 0 ? `${secs(a.banked_seconds)} banked` : 'No banked time')],
     h('div', { class: 'grid2' },
-      numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
+      bankField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
       numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
         { decimals: true, help: `of ${fmt(expToNext(a.arch_level))} for level ${a.arch_level + 1}` })),
     h('div', { class: 'grid4 holdings' }, holdingFields(a)),
@@ -1414,7 +1464,7 @@ function followOf(account, build, plan, { horizon, level, keys, toGoal, saving }
 /** Fragments a followed plan keeps for idols ([] when it isn't on the way to an idol goal). */
 const craftTypes = (f) => [...new Set((f.phases || []).flatMap((x) => x.avoid || []))];
 /** What a new version of a followed plan keeps from the old one: when it started, and its Log entry. */
-const keepLog = (F) => ({ started: F.started, checked: F.checked, clock: F.clock || 0, segClock: F.segClock || 0, seg: F.seg, segId: F.segId, segSteps: F.segSteps, segCraft: F.segCraft || {} });
+const keepLog = (F) => ({ started: F.started, checked: F.checked, clock: F.clock || 0, segClock: F.segClock || 0, seg: F.seg, segId: F.segId, segSteps: F.segSteps, segCraft: F.segCraft || {}, segTap: F.segTap || null });
 
 /** The rest of a followed path, as legs to plan. (Plans followed before 2026-12-23.5 have no phases.) */
 function followLegs(f) {
@@ -1435,7 +1485,7 @@ function startFollowing(r, res) {
   change(`Following ${pathName(r)}`, (d) => {
     const x = d.builds.find((y) => y.id === id);
     d.follow = { ...followOf(d.account, x, r.plan, { horizon: Math.round(pathEnd(r)), level: res.level, keys: res.keys, toGoal: r.toGoal, saving: r.saving }),
-      seg: startSnapshot(d.account, x), segId: null, segSteps: [], segCraft: {} };
+      seg: startSnapshot(d.account, x), segId: null, segSteps: [], segCraft: {}, segTap: null };
   });
   followUi.recheck = null;
   window.scrollTo(0, 0);
@@ -1520,7 +1570,7 @@ function followView(d, a) {
     h('thead', {}, h('tr', {}, [f.real ? 'Played sec' : 'Banked sec', 'Exp', ...frags.map((k) => CURRENCY_LABELS[k])].map((x) => h('th', { class: 'num' }, x)))),
     h('tbody', {},
       h('tr', {}, h('td', { class: 'num' }, fmt(f.real ? (f.used || 0) : Y.bank)), h('td', { class: 'num' }, expCell),
-        frags.map((k) => h('td', { class: 'num' }, fmt(Y.holdings[k] || 0, 2)))),
+        frags.map((k) => h('td', { class: 'num' }, held(Y.holdings[k])))),
       dx ? h('tr', { class: 'diff' }, ['bank', 'xp', ...frags].map((k) => diffCell(k, dx[k]))) : null)));
 
   const used = f.used || 0;   // step times are shown from the last check-in
@@ -1560,6 +1610,7 @@ function followView(d, a) {
       h('p', { class: 'small' }, 'Upgrades you can afford right now just say Buy: one tap adds the upgrade and takes off its cost. For later ones, tap Buy & check in when you buy them in game. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
       craftTypes(f).length ? h('p', { class: 'small' }, 'Craft & check in also asks which idols you got, for the types in your goal. If one of them was an idol you’re after, the plan is re-checked and offers a shorter one. When the goal is met, Active mode ends and the next target is planned. Unlucky so far when the steps run out? Check in and plan again for the rest.') : null,
       h('p', { class: 'small' }, 'After each check-in the plan carries on from your numbers: the times are how much longer each step takes from there. It’s also re-checked in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
+      h('p', { class: 'small' }, 'Tapped crosshairs along the way? Enter how many when you check in. What they earned is added to what your numbers are compared with, and if you were watching the whole time they also count towards your rate on the Crosshairs tab.'),
       h('p', { class: 'small' }, 'Each check-in is saved to the Log right away, so nothing is lost if you never exit. If a check-in shows more than your banked time could have earned (the game ran in real time), it’s left out of the Log, and the Log starts a new entry from there.'),
       f.real ? h('p', { class: 'small' }, 'With no banked time, the plan runs in real time. Check-ins fill in the seconds played from the clock since your last check-in; change it if the game wasn’t running all that time.') : null,
       h('p', { class: 'small' }, 'Overshot a step (let the time run past it)? That’s fine: your numbers are compared with what the plan expects for the banked time you actually used, so the extra time doesn’t count as ahead or behind.'),
@@ -1603,8 +1654,8 @@ function followCheckIn(i) {
   const pre = f.real ? shown(f, at ? (played > expectedAt(f, done).t ? expectedAt(f, done, played) : expectedAt(f, done)) : expectedAt(f, f.next, played))
     : at ? shown(f, expectedAt(f, done))
       : { bank: a.banked_seconds || 0, level: a.arch_level, exp: a.current_exp || 0, holdings: Object.fromEntries(FRAG_KEYS.map((k) => [k, a.holdings[k] || 0])) };
-  const v = { bank: f.real ? 0 : Math.max(0, Math.round(pre.bank)), played, level: pre.level, exp: Math.round(pre.exp * 100) / 100,
-    holdings: Object.fromEntries(followFrags(f, a).map((k) => [k, Math.max(0, Math.round(pre.holdings[k] * 100) / 100)])) };
+  const v = { bank: f.real ? 0 : gameBank(Math.max(0, Math.round(pre.bank))), played, level: pre.level, exp: Math.round(pre.exp * 100) / 100,
+    holdings: Object.fromEntries(followFrags(f, a).map((k) => [k, gameFrag(Math.max(0, pre.holdings[k]))])) };
   // Crafting: how many of each idol you own now, only for the types in the goal.
   const craft = s && s.type === 'craft' ? s : null;
   const idolTypes = craft || end ? craftTypes(f).filter((t) => (craft && craft.idol === t) || wantedIdols(a, t).length) : [];
@@ -1623,7 +1674,7 @@ function followCheckIn(i) {
     // The fragments left follow how many you crafted, until you type them yourself.
     if (!typed.has(g.type)) {
       const left = Math.max(0, planned[g.type] + (n || !g.n ? craftSpend(a, g.type, g.n) - craftSpend(a, g.type, n) : 0));
-      v.holdings[g.type] = Math.round(left * 100) / 100;
+      v.holdings[g.type] = gameFrag(left);
       if (inputs[g.type]) inputs[g.type].value = v.holdings[g.type];
     }
     const costIn = h('input', { type: 'number', inputmode: 'decimal', step: 'any', min: 1, value: g.cost ?? Math.round(craftCost(g.n0 + n) * 100) / 100 });
@@ -1638,6 +1689,7 @@ function followCheckIn(i) {
   }
   // The plan carries on from your numbers at the last check-in, so that's where both start.
   const prevA = f.anchor ? P[f.anchor.done] : expectedAt(f, 0);
+  const bankRow = () => h('label', { class: 'field' }, h('span', {}, 'Banked seconds'), bankInput(v.bank, { onInput: (x) => { v.bank = Math.max(0, x); check(); reTap(); } }));
   const field = (label, get, set, int) => {
     const input = h('input', { type: 'number', inputmode: int ? 'numeric' : 'decimal', step: int ? 1 : 'any', min: 0, value: get() });
     input.addEventListener('input', () => { const x = int ? parseInt(input.value, 10) : parseFloat(input.value); if (Number.isFinite(x)) { set(Math.max(0, x)); check(); } });
@@ -1655,18 +1707,63 @@ function followCheckIn(i) {
   let touched = false;
   countBox.addEventListener('change', () => { touched = true; });
   let A = null, E = null, rt = null, okBtn = null;
+  // What gets saved: your numbers, or the plan's own where the game's rounding hides any difference.
+  let real = v;
+  // Crosshairs tapped since the last check-in, and what they'd earn on top of the plan (null: not worked out).
+  const tap = { tapped: null, missed: null, boost: null, busy: 0, pending: false };
+  const legSeconds = () => Math.max(0, A.t - prevA.t);
+  const wholeBox = h('input', { type: 'checkbox' });
+  let wholeSet = false;
+  wholeBox.addEventListener('change', () => { wholeSet = true; });
+  const tapNoteEl = h('p', { class: 'muted tiny' });
+  function reTap() {
+    const secsHere = legSeconds(), share = shareOf(tap.tapped || 0, secsHere), id = ++tap.busy;
+    // You were most likely watching if you saw at least half of what the simulation has.
+    if (!wholeSet) wholeBox.checked = secsHere > 0 && ((tap.tapped || 0) + (tap.missed || 0)) * CROSSHAIR_SECONDS >= 0.5 * secsHere;
+    if (tap.tapped == null || !(secsHere > 0)) { tap.boost = null; tap.pending = false; clearTimeout(tap.timer); tapNoteEl.textContent = tap.tapped == null ? '' : 'No time has passed since your last check-in, so there’s nothing to compare these with.'; check(); return; }
+    tapNoteEl.textContent = 'Working out what they earned…';
+    tap.pending = true;   // Done waits for it, so your numbers are compared fairly
+    check();
+    clearTimeout(tap.timer);
+    tap.timer = setTimeout(async () => {
+      try {
+        const boost = await tapBoost(getPool(), a, followBuild(d), share, PLAN_SEEDS);
+        if (id !== tap.busy) return;
+        tap.boost = boost;
+        const x = (boost.xp - 1) * 100;
+        tapNoteEl.textContent = `${fmt(tap.tapped)} in ${secs(secsHere)}: about ${x < 0 ? '−' : '+'}${fmt(Math.abs(x), 1)}% Exp against the plan${taps(followBuild(d)) ? `, which assumes about ${fmt(tapShare(a) * secsHere / CROSSHAIR_SECONDS)}` : ''}. Counted when comparing your numbers.`;
+      } catch (e) { if (id === tap.busy) { tap.boost = null; tapNoteEl.textContent = e instanceof Cancelled ? '' : `Couldn’t work out what they earned: ${e.message}`; } }
+      if (id === tap.busy) { tap.pending = false; check(); }
+    }, 400);
+  }
+  const tapField = (label, k) => {
+    const input = h('input', { type: 'number', inputmode: 'numeric', min: 0, step: 1, value: '' });
+    input.addEventListener('input', () => { const x = parseInt(input.value, 10); tap[k] = Number.isFinite(x) ? Math.max(0, x) : null; reTap(); });
+    return h('label', { class: 'field' }, h('span', {}, label), input);
+  };
+  const tapEl = h('details', { class: 'tap-in', open: taps(followBuild(d)) }, h('summary', {}, 'Crosshairs you tapped'),
+    h('div', { class: 'grid2' }, tapField('Tapped', 'tapped'), tapField('Missed (if you counted)', 'missed')),
+    h('label', { class: 'choice' }, wholeBox, h('span', {}, 'I was watching the whole time', h('div', { class: 'muted tiny' }, 'Then these also count towards your crosshair rate.'))),
+    tapNoteEl);
   function check() {
     for (const g of idols) if (g.type in spent) spent[g.type] = P[done].spent[g.type] + craftSpend(a, g.type, craftedNow(g)) - (g.n ? craft.cost.amount : 0);
     // Nothing entered yet: Done waits for what you crafted.
-    if (craft && okBtn) okBtn.disabled = !idols.some((g) => g.n && gained(g) > 0);
-    A = actualPoint(f, v, spent);
+    if (okBtn) okBtn.disabled = tap.pending || (!!craft && !idols.some((g) => g.n && gained(g) > 0));
+    // Banked time first (it says how much of the plan to compare with), then the fragments.
+    const bank = f.real ? v.bank : settleBank(v.bank, Math.max(0, Math.round(pre.bank)));
+    A = actualPoint(f, { ...v, bank }, spent);
     // Overshot the step (more bank used than planned)? Compare at the time you actually used, so the
     // extra time's earnings don't read as being ahead. Bought early? Compare at the step itself.
     const atStep = at ? expectedAt(f, done) : null;
     E = !at ? expectedAt(f, f.next, A.t) : A.t > atStep.t ? expectedAt(f, done, A.t) : atStep;
+    if (tap.boost) E = boosted(prevA, E, tap.boost);
+    real = { ...v, bank, holdings: Object.fromEntries(Object.entries(v.holdings).map(([k, x]) => [k,
+      k in E.gross ? Math.max(0, Math.round((settleFrag(x + spent[k], E.gross[k], x) - spent[k]) * 100) / 100) : x])) };
+    A = actualPoint(f, real, spent);
     rt = realTimeGains(f, prevA, prevA, E, A);
     warnEl.hidden = !rt;
-    if (rt) warnEl.textContent = `You gained more ${rt.key === 'xp' ? 'Exp' : CURRENCY_LABELS[rt.key]} (${fmt(rt.actual, rt.key === 'xp' ? 0 : 2)}) than ${fmt(Math.max(0, A.t - prevA.t))} sec of banked time should give (about ${fmt(rt.expected, rt.key === 'xp' ? 0 : 2)}). Looks like the game also ran in real time, so this one is left out of the Log.`;
+    if (rt && tap.tapped == null) tapEl.open = true;
+    if (rt) warnEl.textContent = `You gained more ${rt.key === 'xp' ? 'Exp' : CURRENCY_LABELS[rt.key]} (${fmt(rt.actual, rt.key === 'xp' ? 0 : 2)}) than ${fmt(Math.max(0, A.t - prevA.t))} sec of banked time should give (about ${fmt(rt.expected, rt.key === 'xp' ? 0 : 2)}). ${tap.boost ? 'That’s more than the crosshairs you tapped explain, so it looks like the game also ran in real time. This one is left out of the Log.' : 'Did you tap crosshairs? Enter them below. If not, it looks like the game also ran in real time, and this one is left out of the Log.'}`;
     if (!touched) countBox.checked = !rt;
   }
   const body = h('div', { class: 'follow-dlg' },
@@ -1675,12 +1772,12 @@ function followCheckIn(i) {
     craft ? h('p', { class: 'small' }, `${craftTitle(craft)} in game for ${cost(craft.cost)}, then tap ▲ on the ones you got. Stop early if you reach your goal.`) : null,
     idols.map((g) => g.el),
     h('div', { class: 'grid2' },
-      f.real ? field('Seconds played (since you started)', () => v.played, (x) => { v.played = x; }, true)
-        : field('Banked seconds', () => v.bank, (x) => { v.bank = x; }, true),
+      f.real ? field('Seconds played (since you started)', () => v.played, (x) => { v.played = x; reTap(); }, true)
+        : bankRow(),
       field('Arch level', () => v.level, (x) => { v.level = Math.max(1, x); }, true),
       field('Current Exp', () => v.exp, (x) => { v.exp = x; }, false),
       ...holdKeys.map(holdField)),
-    warnEl,
+    warnEl, tapEl,
     h('label', { class: 'choice' }, countBox, h('span', {}, 'Count in the Log')));
   idols.forEach(idolRows);
   check();
@@ -1691,6 +1788,7 @@ function followCheckIn(i) {
   answer.then((r) => {
     if (r !== 'ok') return;
     check();
+    const w = real, leg = legSeconds();
     // Idols you were after, and whether that meets every goal crafting can reach.
     const got = idols.flatMap((g) => wantedIdols(a, g.type).filter((x) => (g.own[x.i.id] ?? 0) > x.have).map((x) => `${x.i.name} (${g.own[x.i.id]} of ${x.want})`));
     const hadGoal = idols.length > 0 && openGoals(a).length > 0;
@@ -1700,8 +1798,8 @@ function followCheckIn(i) {
     change(end ? 'Checked in at the end of the plan' : s ? `Checked in: ${stepLabel(s)}` : 'Checked in', (dd) => {
       const x = dd.account, F = dd.follow, bb = dd.builds.find((y) => y.id === F.buildId);
       if (v.level > x.arch_level) for (const y of dd.builds) if (y.id !== bb.id) y.reoptimize = true;
-      x.banked_seconds = v.bank; x.arch_level = v.level; x.current_exp = v.exp;
-      for (const k of holdKeys) x.holdings[k] = v.holdings[k];
+      x.banked_seconds = w.bank; x.arch_level = v.level; x.current_exp = v.exp;
+      for (const k of holdKeys) x.holdings[k] = w.holdings[k];
       for (const g of idols) {
         for (const i of g.list) {
           if (i.ext != null) x.external_levels = { ...x.external_levels, [i.ext]: g.own[i.id] };
@@ -1715,6 +1813,16 @@ function followCheckIn(i) {
       if (s && s.type === 'level' && s.stat) bb.stats[s.stat] += 1;
       x.updated_at = now;
       F.next = done;
+      // Crosshairs: this stretch's count, and (watched all the way) one more for your rate.
+      if (leg > 0) {
+        const T = F.segTap || { any: 0, tapped: 0, seconds: 0 };
+        F.segTap = { any: T.any + (tap.tapped || 0), known: T.known || tap.tapped != null, seconds: T.seconds + leg,
+          tapped: T.tapped + (tap.tapped ?? (taps(bb) ? tapShare(a) * leg / CROSSHAIR_SECONDS : 0)) };
+        if (tap.tapped != null) {
+          dd.crosshairs.push({ id: newId(), date: now.slice(0, 10), source: 'checkin', build: bb.name, seconds: Math.round(leg), tapped: tap.tapped, missed: tap.missed, whole: wholeBox.checked });
+          useCounts(dd);
+        }
+      }
       F.last = { expected: E, actual: A, from: prevA, at: now, step: i, counted };
       F.checked = now;
       F.clock = (F.clock || 0) + Math.max(0, A.t - (F.used || 0));
@@ -1723,27 +1831,34 @@ function followCheckIn(i) {
       // The done step says what you really crafted.
       const made = craft ? idols.find((g) => g.n) : null, n = made ? craftedNow(made) : 0;
       if (n > 0) F.steps[i] = { ...F.steps[i], n, cost: { ...craft.cost, amount: craftSpend(a, made.type, n) } };
-      if (!end) Object.assign(F, rebase(F, done, { t: A.t, level: v.level, exp: v.exp, holdings: v.holdings }));
+      if (!end) Object.assign(F, rebase(F, done, { t: A.t, level: v.level, exp: v.exp, holdings: w.holdings }));
       const label = end ? 'end of the plan' : s ? stepLabel(s) : 'check-in';
       if (counted) {
-        F.segSteps = [...(F.segSteps || []), { label, seconds: A.t, expected: shown(F, E), actual: { bank: v.bank, level: v.level, exp: v.exp, holdings: { ...v.holdings } } }];
-        const entry = finishEntry(F.seg, x, bb, { banked: v.bank, level: v.level, exp: v.exp, holdings: { ...v.holdings }, crafted: F.segCraft },
+        F.segSteps = [...(F.segSteps || []), { label, seconds: A.t, expected: shown(F, E), actual: { bank: w.bank, level: v.level, exp: v.exp, holdings: { ...w.holdings } } }];
+        const entry = finishEntry(F.seg, x, bb, { banked: w.bank, level: v.level, exp: v.exp, holdings: { ...w.holdings }, crafted: F.segCraft },
           `Active mode: ${F.segSteps.length} check-in${F.segSteps.length > 1 ? 's' : ''} (${F.segSteps.map((z) => z.label).join(', ')})`);
         if (F.real) entry.seconds = Math.round(F.clock - (F.segClock || 0));   // real-time play, not bank
         entry.id = F.segId || entry.id;
         entry.follow = F.segSteps;
+        if (F.segTap && F.segTap.known) {
+          // Predicted with what you really tapped, instead of what the build assumes.
+          const share = shareOf(F.segTap.tapped, F.segTap.seconds);
+          entry.tapped = F.segTap.any;
+          entry.state = withTaps(entry.state, a, share);
+          if (entry.end_state) entry.end_state = withTaps(entry.end_state, a, share);
+        }
         F.segId = entry.id;
         const at = dd.log.findIndex((e) => e.id === entry.id);
         if (at >= 0) dd.log[at] = entry; else dd.log.push(entry);
       } else {
         // Left out: the next Log entry starts from these numbers.
-        F.seg = startSnapshot(x, bb); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segClock = F.clock;
+        F.seg = startSnapshot(x, bb); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segTap = null; F.segClock = F.clock;
       }
       if (s && s.type === 'switch') {
         // A different build from here, so the Log starts a new entry for it.
         const to = dd.builds.find((y) => y.id === s.buildId);
         F.buildId = to.id; F.build = to.name; F.switchTo = null; F.split = null;
-        F.seg = startSnapshot(x, to); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segClock = F.clock;
+        F.seg = startSnapshot(x, to); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segTap = null; F.segClock = F.clock;
         F.snap = snapKey(x, to);
       } else F.snap = snapKey(x, bb);
     });
@@ -1835,7 +1950,7 @@ function applySplit() {
     bb.stats = { ...F.split.stats }; bb.reoptimize = false; bb.made_at_level = dd.account.arch_level;
     F.split = null; F.alert = null;
     // A different build from here: the Log entry so far stays as it is; a new one starts now.
-    F.seg = startSnapshot(dd.account, bb); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segClock = F.clock || 0;
+    F.seg = startSnapshot(dd.account, bb); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segTap = null; F.segClock = F.clock || 0;
     F.snap = snapKey(dd.account, bb);
   });
   recheckFollow({ adopt: true });
@@ -1892,7 +2007,7 @@ function trackCard(a, d) {
   const num = (label, val, set, opts) => numberField(label, val, set, opts);
   const form = h('div', {},
     h('div', { class: 'grid2' },
-      num('Banked seconds left', end.banked, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
+      bankField('Banked seconds left', end.banked, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
       num('Level now', end.level, (v) => setAcc('Level', (x) => { x.arch_level = v; }))),
     h('div', { class: 'grid2' },
       num('Exp now', end.exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }), { decimals: true, help: `of ${fmt(expToNext(end.level))}` })),
@@ -1954,6 +2069,7 @@ function entryCard(e, p) {
     h('div', { class: 'row' }, h('strong', {}, head), h('span', { class: 'muted small' }, ` · ${e.build}`),
       e.seeded ? h('span', { class: 'chip chip-muted' }, 'validation') : null),
     h('p', { class: 'muted tiny' }, `${e.date} · ${secs(e.seconds)} used`
+      + (e.tapped != null ? ` · ${fmt(e.tapped)} crosshairs tapped` : '')
       + (e.purchases.length ? ` · bought ${e.purchases.map((x) => `${upgradeLabel(x.id)} ${x.from}→${x.to}`).join(', ')}` : '')
       + (p && p.secondsForExp && e.kind === 'level' ? ` · engine: ${secs(p.secondsForExp)} for that Exp` : '')),
     e.note ? h('p', { class: 'muted tiny' }, e.note) : null,
@@ -1992,6 +2108,31 @@ function numberField(label, value, onSet, { step = 1, min = 0, help = null, deci
       } }),
     help ? h('span', { class: 'muted tiny' }, help) : null);
 }
+
+/** "120k", "1.5k" or "120,000" as a number, or NaN. */
+const readK = (text) => { const m = /^([\d.]+)(k?)$/i.exec(String(text).replace(/[\s,]/g, '')); return m ? Math.round(parseFloat(m[1]) * (m[2] ? 1000 : 1)) : NaN; };
+
+/** A box for banked seconds: takes "120k", and has a k button since a phone's number pad has no k. */
+function bankInput(value, { onInput = null, onChange = null } = {}) {
+  const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value });
+  const k = h('button', { type: 'button', class: 'secondary k-btn', 'aria-label': 'Thousand: turns 120 into 120,000', onclick: () => {
+    const x = readK(input.value);
+    if (!(x > 0) || x >= 1000) return;   // already in full
+    input.value = Math.round(parseFloat(input.value.replace(/[\s,]/g, '')) * 1000);
+    input.dispatchEvent(new Event('input'));
+    // Still being typed in: it's saved when you leave the box, like any other.
+    if (document.activeElement !== input) input.dispatchEvent(new Event('change'));
+  } }, 'k');
+  // Pressing it mustn't take you out of the box first: that saves, and redraws the page under your finger.
+  k.addEventListener('pointerdown', (e) => e.preventDefault());
+  k.addEventListener('mousedown', (e) => e.preventDefault());
+  if (onInput) input.addEventListener('input', () => { const x = readK(input.value); if (Number.isFinite(x)) onInput(x); });
+  if (onChange) input.addEventListener('change', () => { const x = readK(input.value); if (Number.isFinite(x)) onChange(x); else input.value = value; });
+  const el = h('span', { class: 'with-k' }, input, k);
+  el.input = input;
+  return el;
+}
+const bankField = (label, value, onChange) => h('label', { class: 'field' }, h('span', {}, label), bankInput(value, { onChange }));
 
 function details(id, summary, ...kids) {
   const el = h('details', { open: ui.open.has(id) }, h('summary', {}, summary), ...kids);
@@ -2041,13 +2182,20 @@ function checkIn() {
   };
   const show = () => {
     const st = steps[i];
-    const input = h('input', { type: 'number', inputmode: st.int ? 'numeric' : 'decimal', value: v[st.k], min: st.min ?? 0, step: st.int ? 1 : 'any' });
-    const read = () => { const x = st.int ? parseInt(input.value, 10) : parseFloat(input.value); if (Number.isFinite(x)) v[st.k] = Math.max(st.min ?? 0, x); };
+    const bank = st.k === 'banked', frag = FRAG_KEYS.includes(st.k);
+    const box = bank ? bankInput(gameBank(v.banked)) : h('input', { type: 'number', inputmode: st.int ? 'numeric' : 'decimal', value: frag ? gameFrag(v[st.k]) : v[st.k], min: st.min ?? 0, step: st.int ? 1 : 'any' });
+    const input = bank ? box.input : box;
+    const read = () => {
+      const x = bank ? readK(input.value) : st.int ? parseInt(input.value, 10) : parseFloat(input.value);
+      if (!Number.isFinite(x)) return;
+      // Left as the game shows it: keep the exact number.
+      v[st.k] = bank ? settleBank(x, v.banked) : frag ? settleFrag(x, v[st.k]) : Math.max(st.min ?? 0, x);
+    };
     const next = () => { read(); if (i === steps.length - 1) save(); else { i++; show(); } };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
     put(dlg,
       h('p', { class: 'muted tiny' }, `Check in · ${i + 1} of ${steps.length}`),
-      h('label', { class: 'field' }, h('span', { class: 'big-label' }, st.label), input,
+      h('label', { class: 'field' }, h('span', { class: 'big-label' }, st.label), box,
         st.help ? h('span', { class: 'muted tiny' }, st.help()) : null),
       h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((i + 1) / steps.length * 100)}%` })),
       h('div', { class: 'row' },
@@ -2086,7 +2234,7 @@ function accountTab() {
         h('div', { class: 'field' }, h('span', {}, 'Obelisk level'),
           stepper(a.obelisk_level, (v) => setAcc(`Obelisk level ${v}`, (x) => { x.obelisk_level = v; }),
             { min: 1, max: 999, label: 'Obelisk level' }))),
-      numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
+      bankField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
       numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
         { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` })),
     h('section', { class: 'card' }, h('h2', {}, 'Holdings'),
@@ -2367,11 +2515,14 @@ export function render() {
   const fields = () => [...root.querySelectorAll('main input, main select, main textarea')];
   const focusTab = ui.tab, focusAt = fields().indexOf(document.activeElement);
   ui.ratesEls.clear();
-  const body = { setup: setupTab, plan: planTab, log: logTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
+  const body = { setup: setupTab, plan: planTab, log: logTab, crosshairs: crosshairsTab, builds: buildsTab, upgrades: rankTab, account: accountTab, settings: settingsTab, help: helpTab }[ui.tab]();
   const err = store.saveError();
   put(root, header(),
     err ? h('p', { class: 'warn' }, `Couldn’t save on this device: ${err.message}`) : null,
     h('main', {}, body));
+  // The tab you're on stays in view: they don't all fit across a phone.
+  const nav = root.querySelector('.tabs'), on = nav.querySelector('.on');
+  if (on) nav.scrollLeft = on.offsetLeft - nav.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
   window.scrollTo(0, y);
   if (focusAt >= 0 && ui.tab === focusTab) { const el = fields()[focusAt]; if (el) el.focus({ preventScroll: true }); }
   if (ui.tab === 'help') {

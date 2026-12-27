@@ -1,5 +1,5 @@
 // App state: one JSON blob in localStorage, with an in-memory Undo history.
-import { DATA_VERSION } from '../src/account.js';
+import { DATA_VERSION, CROSSHAIR_SECONDS } from '../src/account.js';
 
 const KEY = 'archPlanner.v1';
 const MAX_UNDO = 30;
@@ -9,7 +9,7 @@ export function freshData() {
     app: 'arch-planner', version: DATA_VERSION,
     account: null, builds: [], activeBuildId: null,
     settings: { rateSeeds: 20000, maxSeeds: 20000, compareGoal: 'exp', compareAmount: 10, optSeconds: 120, theme: 'dark', darkDefault: true },
-    log: [], logOpen: null, follow: null,
+    log: [], logOpen: null, follow: null, crosshairs: [],
   };
 }
 
@@ -34,6 +34,14 @@ export function upgrade(d) {
     if (!d.settings || !d.settings.theme || d.settings.theme === 'auto') out.settings.theme = 'dark';
     out.settings.darkDefault = true;
   }
+  // Your one tapping rate became a list of counts (2026-12-28): keep it as the first one.
+  const a = out.account;
+  if (a && a.tap_from && a.tap_share > 0 && !out.crosshairs.length) {
+    const { taps, runs } = a.tap_from;
+    out.crosshairs = [{ id: 'first', date: (a.updated_at || new Date().toISOString()).slice(0, 10), source: 'runs', build: null, runs,
+      seconds: Math.round(taps * CROSSHAIR_SECONDS / a.tap_share), tapped: taps, missed: null, whole: true }];
+  }
+  if (a) delete a.tap_from;
   return out;
 }
 

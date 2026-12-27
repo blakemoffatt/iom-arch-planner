@@ -1,5 +1,5 @@
 // Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
-import { fromOptimizerExport, engineState, buildState, taps, shareFrom, adoptLevels, accountDiffs, newBuild, unassigned } from '../src/account.js';
+import { fromOptimizerExport, engineState, buildState, taps, tapShare, adoptLevels, accountDiffs, newBuild, unassigned } from '../src/account.js';
 import { upgradeName, expToNext, nextCost, upgradeLock, upgradeCap, statBudget, statCaps, nextStageUnlocks, fragsFor, upgradesFrom, UPGRADE_IDS, UPGRADE_COST_DATA } from '../src/gamedata.js';
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
@@ -12,7 +12,9 @@ import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget, targetOf, planContext, planLegs, planToLevel } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
-import { newFollow, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf } from '../src/follow.js';
+import { newFollow, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
+import { crosshairRate, useCounts, tapBoost, withTaps } from '../src/crosshairs.js';
+import { upgrade, freshData } from '../app/store.js';
 import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
@@ -448,13 +450,49 @@ await test('Tapping: on for stage push, a build’s own setting wins, and only e
       && at(0, 0.55) === 11 && at(10, 0.5) === 15 && at(0, 1) === 20 && at(20, 1) === 20 && at(0, 0.01) === 1,
     detail: `level ${l} → ${ext(a, push)}` };
 });
-await test('Tapping: your own rate from counted runs, kept on import, and a change leaves a followed plan', () => {
+await test('Tapping: your own rate is kept on import, and a change leaves a followed plan', () => {
   const a = imported.lvl30_exp.account, b = newBuild('e', 'exp', imported.lvl30_exp.stats, a);
-  const mine = { ...a, tap_share: 0.4, tap_from: { taps: 48, runs: 3 } };
-  return { ok: Math.abs(shareFrom(48, 3, 100) - 0.56) < 1e-9 && shareFrom(1, 100, 100) === 0.05 && shareFrom(999, 1, 100) === 1
-      && adoptLevels(mine, a).tap_share === 0.4 && !('tap_share' in adoptLevels(a, a))
+  const mine = { ...a, tap_share: 0.4 };
+  return { ok: adoptLevels(mine, a).tap_share === 0.4 && !('tap_share' in adoptLevels(a, a))
       && snapKey(a, b) !== snapKey(a, { ...b, tap: true }) && snapKey(a, b) !== snapKey(mine, b) && !/"ts"|"t":/.test(snapKey(a, b))
       && startSnapshot(a, { ...b, tap: true }).tap === true };
+});
+await test('Crosshair counts: they add up, get more exact, and set your rate; an old single rate becomes the first count', () => {
+  const c = (tapped, missed, seconds, whole = true) => ({ id: `${tapped}`, tapped, missed, seconds, whole });
+  const one = crosshairRate([c(20, 10, 300)]), two = crosshairRate([c(20, 10, 300), c(60, 30, 900), c(5, 0, 50000, false)]);
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  must(near(one.spawn.every, 10) && near(one.spawn.hit, 2 / 3) && near(two.spawn.every, 10) && two.tapped === 80 && near(two.share, 80 * 3.5 / 1200), 'counts add up; one not watched throughout is left out');
+  must(two.half < one.half && two.spawn.high - two.spawn.low < one.spawn.high - one.spawn.low, 'more counts, narrower ranges');
+  must(crosshairRate([c(48, null, 300)]).spawn === null && near(crosshairRate([c(48, null, 300)]).share, 0.56), 'without misses: a tapping rate but no spawn rate');
+  must(crosshairRate([c(999, 0, 100)]).share === 1 && crosshairRate([c(1, 0, 1e5)]).share === 0.05 && crosshairRate([]).share === null, 'kept to 5%..100%');
+  const a = imported.lvl30_exp.account, d = { ...freshData(), account: { ...a }, crosshairs: [c(48, null, 300)] };
+  useCounts(d); must(d.account.tap_share === 0.56, 'used');
+  d.settings.tapMine = false; useCounts(d); must(!('tap_share' in d.account), 'or the default if you prefer');
+  const old = upgrade(JSON.parse(JSON.stringify({ ...freshData(), crosshairs: undefined, account: { ...a, tap_share: 0.4, tap_from: { taps: 48, runs: 3 } } })));
+  must(old.crosshairs.length === 1 && old.crosshairs[0].runs === 3 && !('tap_from' in old.account), 'moved over once');
+  useCounts(old); must(Math.abs(tapShare(old.account) - 0.4) < 0.001, 'at the same rate');
+  must(upgrade(JSON.parse(JSON.stringify(old))).crosshairs.length === 1, 'and not again');
+});
+await test('Crosshair counts: tapping earns more than a build without it assumes, and less than one with it if you tap less', async () => {
+  const a = imported.lvl30_exp.account, b = newBuild('e', 'exp', imported.lvl30_exp.stats, a), on = { ...b, tap: true };
+  const [none, some, all, same, less] = await Promise.all([tapBoost(pool, a, b, 0, 5000), tapBoost(pool, a, b, 0.3, 5000), tapBoost(pool, a, b, 1, 5000), tapBoost(pool, a, on, tapShare(a), 5000), tapBoost(pool, a, on, 0.1, 5000)]);
+  must(Math.abs(none.xp - 1) < 1e-9 && some.xp > 1 && all.xp > some.xp && all.com > 1, 'more taps, more gains');
+  must(Math.abs(same.xp - 1) < 0.01 && less.xp < 1, 'against a build that assumes tapping');
+  must(json(withTaps(engineState(a, b.stats), a, tapShare(a))) === json(buildState(a, on)), 'the same state as a build set to tap');
+  return { ok: true, detail: `30%: +${((some.xp - 1) * 100).toFixed(1)}% Exp, all: +${((all.xp - 1) * 100).toFixed(1)}%` };
+});
+await test('Check-ins allow for how the game rounds: whole fragments from 100, thousands of seconds from 100,000', () => {
+  must(gameFrag(104.37) === 104 && gameFrag(99.456) === 99.46 && gameBank(123456) === 123000 && gameBank(99999) === 99999, 'filled in as the game shows them');
+  must(settleFrag(104, 104.97) === 104.97 && settleFrag(103, 104.97) === 103 && settleFrag(50.1, 50.4) === 50.1, 'fragments');
+  must(settleBank(123000, 123999) === 123999 && settleBank(122000, 123999) === 122000 && settleBank(50000, 50400) === 50000, 'banked time');
+  const p = (xpTot, com) => ({ t: 0, xpTot, gross: { com, rare: 0 }, spent: { com: 0, rare: 0 } });
+  const up = boosted(p(100, 10), p(200, 20), { xp: 1.1, com: 1.2, rare: 1 });
+  must(Math.abs(up.xpTot - 210) < 1e-9 && Math.abs(up.gross.com - 22) < 1e-9 && up.gross.rare === 0, 'crosshair gains go on top of what was earned since');
+  // Nothing but rounding (bank "120k" was really 120,900; Common 100 was 100.9): no warning.
+  const f = { real: false, base: { bank: 121000, level: 30, exp: 0, holdings: { com: 99, rare: 0 } }, steps: [], end: { t: 121000, level: 30, exp: 0, holdings: { com: 220, rare: 0 } }, next: 0 };
+  const at = (bank, com, xpTot = 0) => ({ t: 121000 - bank, bank, xpTot, gross: { com, rare: 0 }, spent: { com: 0, rare: 0 } });
+  must(realTimeGains(f, at(121000, 99), at(121000, 99), at(120900, 99.1), at(120900, 100.9)) === null, 'rounding alone never warns');
+  must(realTimeGains(f, at(121000, 99), at(121000, 99), at(120000, 100), at(120000, 130)) !== null, 'a real difference still does');
 });
 await test('Tapping helps: more Exp, and stage push at least as likely', async () => {
   const a = imported.lvl30_exp.account, b = newBuild('e', 'exp', imported.lvl30_exp.stats, a);
