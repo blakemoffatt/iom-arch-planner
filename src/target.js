@@ -15,13 +15,12 @@
 // For a goal that's far off, fragment gain comes first: over that long, upgrades pay for themselves.
 import { plan, ratesOf } from './planner.js';
 import { buildState } from './account.js';
-import { expToNext } from './gamedata.js';
+import { expToNext, FRAG_KEYS, fragsFor } from './gamedata.js';
 import { rank } from './roi.js';
 import { effects } from './effects.js';
 import { rate, COL } from './stats.js';
 import { idolGoals } from './idols.js';
 
-export const FRAG_PRIORITIES = ['com', 'rare', 'epic'];
 /** Extra score a path with a switch needs over staying on one build: less is about the noise. */
 export const SWITCH_MIN = 0.0075;
 /** An idol goal further off than this many level-ups' time is "far": improve fragment gain first. */
@@ -39,7 +38,7 @@ const sum = (xs) => xs.reduce((s, x) => s + x, 0);
  * what the next stat point is worth, and rankings by total fragment gain. Results are remembered,
  * so paths that start the same way cost almost nothing extra.
  */
-export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIES, rateSeeds, maxSeeds } = {}) {
+export async function planContext(pool, account, builds, { keys = fragsFor(account), rateSeeds, maxSeeds } = {}) {
   const floor = (account.current_max_floor | 0) + 1;
   const memo = new Map();
   const once = (k, fn) => { if (!memo.has(k)) memo.set(k, fn()); return memo.get(k); };
@@ -58,10 +57,10 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   }
   const most = (get) => now.reduce((x, y) => (get(y.rates) > get(x.rates) ? y : x)).build;
   const valuers = { xp: most((r) => r.xp), floor: most((r) => r.reach) };
-  for (const k of FRAG_PRIORITIES) valuers[k] = most((r) => r.frag[k]);
+  for (const k of FRAG_KEYS) valuers[k] = most((r) => r.frag[k]);
   const statsNow = Object.fromEntries(now.map((x) => [x.build.id, x.stats]));
 
-  /** Change in every ticked rate from now, each on its own build: { com, rare, epic, floor }. */
+  /** Change in every ticked rate from now, each on its own build: { com, rare, …, floor }. */
   const changeTo = async (acc, stats) => {
     const by = new Map(), value = {};
     for (const k of keys) {
@@ -94,7 +93,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
       const on = (k) => by.has(valuers[k].id) && by.get(valuers[k].id).get(x.key);
       const stage = keys.includes('floor') && valuers.floor.goal === 'floor' && on('floor') && (on('floor').clearGain || on('floor').clearLoss) ? on('floor').gain : 0;
       const { result, lookahead, ...rest } = x;
-      return { ...rest, stage, fx: Object.fromEntries(['xp', ...FRAG_PRIORITIES].map((k) => [k, on(k) && on(k).fx ? on(k).fx[k] : null])) };
+      return { ...rest, stage, fx: Object.fromEntries(['xp', ...FRAG_KEYS].map((k) => [k, on(k) && on(k).fx ? on(k).fx[k] : null])) };
     });
   };
   const clearPart = (x, k) => (x.fx[k] && x.fx[k].clear ? x.fx[k].gain : 0);
@@ -106,7 +105,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   const speed = {};
   for (const k of frags) {
     const v = valuers[k];
-    const m = rate(await pool.rows(pool.prepare(buildState(account, { ...v, stats: statsNow[v.id] })), rateSeeds), COL.frag(FRAG_PRIORITIES.indexOf(k) + 1), rateSeeds);
+    const m = rate(await pool.rows(pool.prepare(buildState(account, { ...v, stats: statsNow[v.id] })), rateSeeds), COL.frag(FRAG_KEYS.indexOf(k) + 1), rateSeeds);
     // Too rare to measure well: counts for less (nothing at ±25% or worse), as its % changes are
     // mostly noise.
     speed[k] = m.value > 0 ? m.value * Math.max(0, 1 - 4 * m.half95 / m.value) : 0;
@@ -125,6 +124,8 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
   }
   const weigh = (get) => sum(keys.map((k) => (k === 'floor' ? 1 : weights[k]) * get(k)));
   const pointValue = Math.max(0, weigh((k) => point[k]));
+  /** Fragments that come too rarely on any build for their % changes to mean anything. */
+  const tooRare = frags.filter((k) => !(speed[k] > 0));
 
   /**
    * Upgrades ranked by total gain across the ticked priorities; `avoid`: currencies being saved.
@@ -138,7 +139,7 @@ export async function planContext(pool, account, builds, { keys = FRAG_PRIORITIE
         : sum(focus.map((k) => clearPart(x, k) + clearPart(x, 'xp') * Math.max(0, point[k] || 0))) / focus.length + SIDE_WEIGHT * overall;
       return { ...x, gain, half95: 0, relative: true, perCost: gain / x.cost.amount, clearGain: gain > 0, clearLoss: gain < 0 };
     });
-  return { pool, account, builds, keys, floor, maxSeeds, rates, points, placed, changeTo, valuers, statsNow, weights, weigh, point, pointValue, upgradesFor };
+  return { pool, account, builds, keys, floor, maxSeeds, rates, points, placed, changeTo, valuers, statsNow, weights, weigh, point, pointValue, tooRare, upgradesFor };
 }
 
 /**
@@ -225,17 +226,17 @@ function timeFor(need, holdings, ratesList) {
 
 /**
  * nextTarget(pool, account, builds, { bank, keys }) → {
- *   horizon (seconds the paths are compared over), level, levelAt: { buildId: seconds or null }, keys, valuers, weights, point, pointValue,
+ *   horizon (seconds the paths are compared over), level, levelAt: { buildId: seconds or null }, keys, valuers, weights, tooRare, point, pointValue,
  *   aim: 'frags' | 'goal' (get the idols: every path runs to the goal) | 'build' (goal set but far off,
  *     so improve fragment gain first),
  *   goal: null or { goals, save (seconds, saving from now), far, blocked },
- *   paths: best first: [{ id, legs, phases, plan, toGoal, value: { com, rare, epic, floor }, levelPart, leveled,
+ *   paths: best first: [{ id, legs, phases, plan, toGoal, value: { com, rare, …, floor }, levelPart, leveled,
  *     levelValue, saved, fragGain, score, levelAt, goalAt: { avg, p90 }, saving }],
  *     (value to score, and leveled, are at the horizon; legs, phases, plan and levelAt are the
  *     timeline, which runs to the path's own next level or the end of the bank)
  * }
  */
-export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSeeds, keys = FRAG_PRIORITIES, onProgress = null } = {}) {
+export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSeeds, keys = fragsFor(account), onProgress = null } = {}) {
   let step = 0, total = builds.length + 4;
   const say = (msg) => onProgress && onProgress(msg, Math.min(0.99, step / total));
   say('Measuring your builds…');
@@ -422,7 +423,7 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
     }
     paths = out;
   }
-  return { horizon, level: L, levelAt, keys, valuers, weights: ctx.weights, point: ctx.point, pointValue, aim, goal, paths, tried };
+  return { horizon, level: L, levelAt, keys, valuers, weights: ctx.weights, tooRare: ctx.tooRare, point: ctx.point, pointValue, aim, goal, paths, tried };
 }
 
 /** The most valuable thing the best path gets you: the idols, the level, or an upgrade. */

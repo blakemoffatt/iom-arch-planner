@@ -1,9 +1,9 @@
 // UI: tabs, cards and dialogs. Plain DOM, re-rendered from the store on every change.
 import * as store from './store.js';
 import {
-  STATS, STAT_LABELS, GOALS, CURRENCY_LABELS, HOLDING_KEYS, BLOCK_IDS, EXTERNAL_UI_GROUPS,
+  STATS, STAT_LABELS, GOALS, CURRENCY_LABELS, BLOCK_IDS, EXTERNAL_UI_GROUPS,
   UPGRADE_IDS, upgradeName, upgradeLabel, statEffects, upgradeCap, upgradeLock, nextCost, statBudget, statCaps, expToNext,
-  UPGRADE_COST_DATA,
+  FRAG_KEYS, fragsFor, upgradesFrom,
 } from '../src/gamedata.js';
 import {
   newAccount, newBuild, unassigned, overCap, engineState, buildState, taps, tapShare, shareFrom, CROSSHAIR_SECONDS, fromOptimizerExport, accountDiffs,
@@ -17,7 +17,7 @@ import { nextTarget, targetOf, planContext, planLegs, planToLevel, HORIZON_CAP, 
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
 import { effects } from '../src/effects.js';
-import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, buysNow, buyStep } from '../src/follow.js';
+import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf } from '../src/follow.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
 import { startSync, syncCard, syncChip, disconnect, syncOn } from './syncing.js';
@@ -61,6 +61,17 @@ const relRange = (half, value) => {
   const r = half / value * 100;
   return `${r < 1 ? fmt(r, 1) : fmt(r)}%`;
 };
+
+/** The fragment types to show for an account: Legendary, Mythic and Divine only once they matter. */
+const shownFrags = (a) => fragsFor(a, IDOL_TYPES.filter((t) => shownIdols(a, t).some((i) => ((a.idol_goals || {})[i.id] | 0) > 0)));
+/** Holdings boxes: every fragment type shown, and Gems. */
+const holdingFields = (a) => [...shownFrags(a), 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
+  (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }));
+/** "Common 12.00 · Rare 3.40 · …" */
+const fragList = (keys, holdings) => keys.map((k) => `${CURRENCY_LABELS[k]} ${fmt(holdings[k] || 0, 2)}`).join(' · ');
+/** Options for a build's priority: farming only what the account can earn (or the one already picked). */
+const goalOptions = (a, goal) => Object.entries(GOALS).filter(([k]) => k === goal || !FRAG_KEYS.includes(k) || shownFrags(a).includes(k))
+  .map(([k, g]) => h('option', { value: k, selected: k === goal }, g.label));
 
 /** [▲▼ rocker][number] /cap for a whole number. Typing sets it directly; the rocker steps by 1. */
 function stepper(value, onSet, { min = 0, max = Infinity, label = '', cap = null } = {}) {
@@ -227,7 +238,7 @@ async function importOptimizer(save) {
 
   const statLine = STATS.filter((s) => imp.stats[s]).map((s) => `${STAT_LABELS[s]} ${imp.stats[s]}`).join(' · ') || 'no stats';
   const nameIn = h('input', { value: name, required: true });
-  const goalIn = h('select', {}, Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === goal }, g.label)));
+  const goalIn = h('select', {}, goalOptions(imp.account, goal));
   const builds = D().builds;
   const replaceIn = h('select', {}, builds.map((b) => h('option', { value: b.id }, b.name)));
   const radio = (nm, value, label, checked, extra) => h('label', { class: 'choice' },
@@ -433,8 +444,8 @@ function effectsLine(fx, a) {
     return h('span', { class: clear ? (rel > 0 ? 'good' : 'bad') : 'muted' },
       `${label} ${rel >= 0 ? '+' : '−'}${fmt(Math.abs(rel) * 100, Math.abs(rel) < 0.1 ? 2 : 1)}%`);
   };
-  const parts = [part('Exp', fx.xp.rel, fx.xp.relHalf95), part('Common', fx.com.rel, fx.com.relHalf95),
-    part('Rare', fx.rare.rel, fx.rare.relHalf95), fx.epic.base > 0 ? part('Epic', fx.epic.rel, fx.epic.relHalf95) : null];
+  // (Results kept from before Legendary was measured don't have it.)
+  const parts = [part('Exp', fx.xp.rel, fx.xp.relHalf95), ...shownFrags(a).map((k) => (fx[k] ? part(CURRENCY_LABELS[k], fx[k].rel, fx[k].relHalf95) : null))];
   const r = fx.reach;
   if (r.base > 0 || r.cand > 0) {
     parts.push(h('span', { class: Math.abs(r.diff) > r.half95 ? (r.diff > 0 ? 'good' : 'bad') : 'muted' },
@@ -537,7 +548,7 @@ function buildCard(a, b) {
     h('label', { class: 'priority' }, h('span', {}, 'Priority:'),
       h('select', { onchange: (e) => change(`${b.name}: priority ${GOALS[e.target.value].label}`,
         (d) => { d.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
-      Object.entries(GOALS).map(([k, g]) => h('option', { value: k, selected: k === b.goal }, g.label)))),
+      goalOptions(a, b.goal))),
     h('div', { class: 'checks' }, [['noPlan', 'Include in Plan'], ['noUpgrades', 'Show on Upgrades']].map(([k, l]) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: !b[k], onchange: (e) => change(`${b.name}: ${l} ${e.target.checked ? 'on' : 'off'}`,
         (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l)),
@@ -607,7 +618,7 @@ function fillRates(b, el) {
     h('td', {}, label), h('td', { class: 'num' }, value), h('td', { class: 'unit' }, unit || ''),
     h('td', { class: 'num muted' }, range ? `±${range}` : ''));
   // Per 1,000 sec: Exp from per second, fragments from per hour.
-  const k = (q, per) => [fmt(q.value * per, 2), 'per 1,000 sec', relRange(q.half95, q.value)];
+  const k = (q, per) => [q.value > 0 && q.value * per < 0.005 ? '<0.01' : fmt(q.value * per, 2), 'per 1,000 sec', relRange(q.half95, q.value)];
   const nl = show.nextLevel;
   const lvRange = nl.need > 0 && Number.isFinite(nl.high) ? relRange((nl.high - nl.low) / 2, nl.seconds) : null;
   put(el,
@@ -615,9 +626,7 @@ function fillRates(b, el) {
     h('table', { class: 'rates-table' }, h('tbody', {},
       row('Exp', ...k(show.xp, 1000), goal === 'exp'),
       row('Time to Next Level', nl.need > 0 ? fmt(nl.seconds) : 'ready', nl.need > 0 ? 'sec' : '', lvRange, goal === 'exp'),
-      row('Common Fragment Gain', ...k(show.com, 1000 / 3600), goal === 'com'),
-      row('Rare Fragment Gain', ...k(show.rare, 1000 / 3600), goal === 'rare'),
-      row('Epic Fragment Gain', ...k(show.epic, 1000 / 3600), goal === 'epic'),
+      shownFrags(a).map((x) => row(`${CURRENCY_LABELS[x]} Fragment Gain`, ...k(show[x], 1000 / 3600), goal === x)),
       row('Average Run', fmt(show.runSeconds, 1), 'sec', null),
       row('Highest Stage', fmt(show.avgFloor, 2), 'average', null),
       row('Chance to Push Next Stage', pct(show.reach.value, 2), `stage ${show.reach.floor}`,
@@ -690,7 +699,7 @@ function fillTapCmp(el, a, x) {
   const rate = (label, k) => row(label, fmt(x[k].base * 1000, 2), fmt(x[k].cand * 1000, 2), x[k].rel, x[k].relHalf95, (v) => `${fmt(v * 100, 1)}%`);
   put(el, h('table', { class: 'cmp-table' },
     h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'No tapping'), h('th', { class: 'num' }, 'Tapping'), h('th', { class: 'num' }, 'Change'))),
-    h('tbody', {}, rate('Exp', 'xp'), rate('Common', 'com'), rate('Rare', 'rare'), rate('Epic', 'epic'),
+    h('tbody', {}, rate('Exp', 'xp'), shownFrags(a).map((k) => rate(CURRENCY_LABELS[k], k)),
       row(`Stage ${(a.current_max_floor | 0) + 1} chance`, pct(x.reach.base, 2), pct(x.reach.cand, 2), x.reach.diff, x.reach.half95, (v) => `${fmt(v * 100, 2)} pts`))),
   h('p', { class: 'muted tiny' }, `Exp and fragments per 1,000 sec, stage chance per run. Assumes you hit ${fmt(tapShare(a) * 100)}% of crosshairs. How often they appear is a rough estimate, so treat this as a guide.`));
 }
@@ -814,12 +823,13 @@ function placed(row, b) {
   });
 }
 
-const FX_LABEL = { xp: 'Exp', com: 'Common', rare: 'Rare', epic: 'Epic' };
+const FX_LABEL = { xp: 'Exp', ...Object.fromEntries(FRAG_KEYS.map((k) => [k, CURRENCY_LABELS[k]])) };
 const pct2 = (v) => `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 2)}%`;
 
 /** "+x% EXP · +y% Common · …" for a timeline step, coloured the same way. */
 function fxLine(fx, goal) {
-  const keys = Object.keys(FX_LABEL).filter((k) => fx[k] && (k !== 'epic' || goal === 'epic'));
+  // Epic and rarer only where the change is clear (or it's the build's priority): a line, not a table.
+  const keys = Object.keys(FX_LABEL).filter((k) => fx[k] && (['xp', 'com', 'rare', goal].includes(k) || fx[k].clear));
   return keys.flatMap((k, i) => {
     const f = fx[k];
     const span = h('span', { class: !f.clear ? '' : f.gain > 0 ? 'good' : 'bad' }, `${pct2(f.gain)} ${FX_LABEL[k]}`);
@@ -840,8 +850,8 @@ function rankTable(b, rows, c, ctx) {
   const isStat = c === 'stat';
   const metric = res.metric;
   const abs = rank.mode === 'abs';
-  const fxKeys = ['xp', 'com', 'rare', 'epic'];
-  const goalKey = { exp: 'xp', com: 'com', rare: 'rare', epic: 'epic' }[b.goal];
+  const fxKeys = ['xp', ...shownFrags(a)];
+  const goalKey = b.goal === 'exp' ? 'xp' : b.goal;
   const unit = isStat ? 1 : perUnit(rows);
   const cur = isStat ? 'point' : CURRENCY_LABELS[c];
   const goalWord = metric.type === 'reach' ? `Stage ${metric.floor}` : metric.label;
@@ -907,7 +917,7 @@ async function rankDetail(r, b, ctx, { unit, cur, best }) {
   const metric = res.metric;
   const isStat = r.kind === 'stat';
   const wait = isStat ? null : waitFor(r.cost, a, rates && rates[b.id]);
-  const keys = ['xp', 'com', 'rare', 'epic'].filter((k) => r.fx && r.fx[k]);
+  const keys = ['xp', ...shownFrags(a)].filter((k) => r.fx && r.fx[k]);
   const line = (label, f) => h('tr', {}, h('td', {}, label),
     h('td', { class: `num ${!f.clear ? 'muted' : f.gain > 0 ? 'good' : 'bad'}` }, pct2(f.gain)),
     h('td', { class: 'num muted' }, `±${fmt(f.half95 * 100, 2)}%`),
@@ -949,8 +959,7 @@ function rankTab() {
 
   const head = h('section', { class: 'card' },
     h('p', { class: 'small' }, 'Each build is ranked on its own priority (set on the Builds tab). The other columns show what the same purchase does to your other rates.'),
-    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
-      (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
+    h('div', { class: 'grid4 holdings' }, holdingFields(a)),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Show gains as' },
       [['pct', '% gain'], ['abs', 'Amount gained']].map(([m, l]) => h('button', {
         type: 'button', class: rank.mode === m ? 'on' : '', 'aria-pressed': rank.mode === m ? 'true' : 'false',
@@ -998,7 +1007,14 @@ const planState = { key: null, result: null, running: null, progress: '', frac: 
 const PLAN_SEEDS = 10000;
 
 /** The rates the Plan values options on (at least one), and the builds it plans. */
-const planKeys = (d) => { const k = PLAN_KEYS.filter((x) => (d.settings.planFor || ['com', 'rare', 'epic']).includes(x)); return k.length ? k : ['rare']; };
+const planChoices = (a) => [...shownFrags(a), 'floor'];
+/** Fragments count unless unticked, and stage push if ticked. (planSeen: the choices there were when
+ *  you last changed one, so a fragment type that shows up later starts ticked.) */
+const planKeys = (d) => {
+  const { planFor, planSeen = ['com', 'rare', 'epic', 'floor'] } = d.settings;
+  const k = planChoices(d.account).filter((x) => (planFor && planSeen.includes(x) ? planFor.includes(x) : x !== 'floor'));
+  return k.length ? k : ['rare'];
+};
 const planBuilds = (d) => { const bs = d.builds.filter((b) => !b.noPlan); return bs.length ? bs : d.builds.slice(0, 1); };
 /** The idol goal counts unless it's unticked; then the Plan works as if none were set. */
 const planIdols = (d) => d.settings.planIdols !== false;
@@ -1094,8 +1110,7 @@ function stepRow(s, a, b) {
 }
 
 const pctSigned = (v) => `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 1)}%`;
-const KEY_LABEL = { com: 'Common Fragments', rare: 'Rare Fragments', epic: 'Epic Fragments', floor: 'Max Stage' };
-const PLAN_KEYS = ['com', 'rare', 'epic', 'floor'];
+const KEY_LABEL = { ...Object.fromEntries(FRAG_KEYS.map((k) => [k, `${CURRENCY_LABELS[k]} Fragments`])), floor: 'Max Stage' };
 /** A path's change in one rate: % for fragments, chance points per run for stage push. */
 const valText = (k, v) => (k === 'floor' ? `${v < 0 ? '−' : '+'}${fmt(Math.abs(v) * 100, 2)} pts` : `${v < 0 ? '−' : '+'}${fmt(Math.abs(v) * 100, 1)}%`);
 
@@ -1226,13 +1241,18 @@ function lockedNote(o) {
     h('p', { class: 'tiny' }, `It’s better value than anything that currency can buy now, so pushing to stage ${stage} is worth considering. The plan leaves it out.`));
 }
 
+/** " Legendary counts from stage 17, …": ticked fragments nothing can be bought with yet. */
+const waiting = (a, keys) => keys.filter((k) => k !== 'floor').map((k) => [k, upgradesFrom(a, k)]).filter(([, at]) => at)
+  .map(([k, at]) => ` ${CURRENCY_LABELS[k]} counts for nothing until ${at}, when the first upgrade that costs it opens.`).join('');
+
 /** The best few paths side by side. Tap one to see its timeline. */
 function pathTable(res, chosen) {
   const goal = !!res.goal, toGoal = res.aim === 'goal';
   const best = res.paths[0];
   const show = toGoal ? res.paths.slice(0, 5) : res.paths.slice();
   if (!show.includes(chosen)) show.push(chosen);
-  const short = { com: 'Common', rare: 'Rare', epic: 'Epic', floor: 'Stage' };
+  const short = { ...CURRENCY_LABELS, floor: 'Stage' };
+  const rare = (k) => (res.tooRare || []).includes(k);
   const goalIn = (r) => (Number.isFinite(r.goalAt.avg) ? secs(r.goalAt.avg) : 'not earned');
   return h('div', { class: 'table-wrap' }, h('table', { class: 'cmp-table path-table' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', {}, toGoal ? 'Idol goal in' : 'Overall'),
@@ -1244,7 +1264,7 @@ function pathTable(res, chosen) {
         h('button', { type: 'button', class: 'link path-pick', 'aria-pressed': r === chosen ? 'true' : 'false' }, pathName(r)),
         r === best ? h('span', { class: 'chip chip-ok' }, 'Best') : null),
       h('td', { class: 'num strong' }, toGoal ? goalIn(r) : valText('', r.score)),
-      res.keys.map((k) => h('td', { class: 'num' }, valText(k, r.value[k]))),
+      res.keys.map((k) => h('td', { class: `num${rare(k) ? ' muted' : ''}` }, rare(k) ? '–' : valText(k, r.value[k]))),
       h('td', { class: 'num' }, toGoal ? r.plan.end.level : Number.isFinite(r.levelAt) ? secs(r.levelAt) : 'never'),
       goal && !toGoal ? h('td', { class: 'num' }, goalIn(r)) : null)))));
 }
@@ -1271,8 +1291,9 @@ function planTab() {
   const busy = planState.running === key;
   const keys = planKeys(d);
   const setKey = (k, on) => change('Plan priorities', (dd) => {
-    const cur = planKeys(dd);
-    dd.settings.planFor = PLAN_KEYS.filter((x) => (x === k ? on : cur.includes(x)));
+    const cur = planKeys(dd), all = planChoices(dd.account);
+    dd.settings.planFor = all.filter((x) => (x === k ? on : cur.includes(x)));
+    dd.settings.planSeen = all;
     if (!dd.settings.planFor.length) dd.settings.planFor = [k];
   }, { quiet: true });
   const included = planBuilds(d);
@@ -1283,13 +1304,12 @@ function planTab() {
       numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
       numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
         { decimals: true, help: `of ${fmt(expToNext(a.arch_level))} for level ${a.arch_level + 1}` })),
-    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic', 'gems'].map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
-      (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }))),
+    h('div', { class: 'grid4 holdings' }, holdingFields(a)),
     h('div', { class: 'field' }, h('span', {}, 'What counts'),
       h('div', { class: 'checks' }, idolGoals(a).length ? h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: planIdols(d),
           onchange: (e) => change(`Idol Goal: ${e.target.checked ? 'in' : 'left out of'} the Plan`, (dd) => { dd.settings.planIdols = e.target.checked; }, { quiet: true }) }), 'Idol Goal') : null,
-      PLAN_KEYS.map((k) => h('label', { class: 'check' },
+      planChoices(a).map((k) => h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: keys.includes(k), disabled: keys.length === 1 && keys.includes(k),
           onchange: (e) => setKey(k, e.target.checked) }), KEY_LABEL[k])))),
     d.builds.length > 1 ? h('div', { class: 'field' }, h('span', {}, 'Builds to plan'),
@@ -1351,14 +1371,14 @@ function planTab() {
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(end)),
       h('div', { class: 'step-what' }, h('strong', {}, chosen.toGoal && chosen.goalAt.avg <= end + 1 ? 'Idol goal reached (on average)' : p.end.level > a.arch_level ? `Level ${p.end.level} reached` : a.banked_seconds > 0 ? 'End of your bank' : 'End of the plan'),
         h('div', { class: 'muted tiny' }, `Level ${p.end.level}, ${fmt(p.end.exp)} Exp · `,
-          ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(p.end.holdings[k], 2)}`).join(' · '))), h('span')),
+          fragList(shownFrags(a), p.end.holdings))), h('span')),
     a.banked_seconds > end + 1 ? h('p', { class: 'muted tiny' },
       `That leaves about ${secs(a.banked_seconds - end)} of your bank. ${!chosen.toGoal && p.end.level > a.arch_level ? 'With a new stat point to place, optimize your builds here, then plan the next target.' : 'Check in when you get here and plan the next target.'}`) : null,
     fresh && (end >= 1 || p.steps.some((s) => s.type === 'craft')) ? h('div', { class: 'row' }, h('button', { onclick: () => startFollowing(chosen, res) }, 'Follow this plan (Active mode)'),
       h('span', { class: 'muted tiny' }, 'Check in as you go, and the plan stays current.')) : null,
     idolBlurb(chosen));
 
-  const share = PLAN_KEYS.filter((k) => k !== 'floor' && res.keys.includes(k)).map((k) => `${CURRENCY_LABELS[k]} ${fmt(res.weights[k] * 100)}%`).join(', ');
+  const share = res.keys.filter((k) => k !== 'floor').map((k) => `${CURRENCY_LABELS[k]} ${fmt(res.weights[k] * 100)}%`).join(', ');
   const paths = res.paths.length > 1 ? h('section', { class: cls }, h('h2', {}, 'Paths compared'),
     h('p', { class: 'muted small' }, res.aim === 'goal' ? 'Each path runs until you have the fragments for your idols (on average). The % is how much faster you’d earn each by then. Tap one to see its timeline.'
       : `Gains over the next ${secs(res.horizon)}. Tap one to see its timeline.`),
@@ -1366,7 +1386,7 @@ function planTab() {
     details('target-help', 'How this is worked out',
       res.aim === 'goal' ? h('p', { class: 'small' }, `Your idol goal is close, so the quickest path to it wins. It tries saving from the start on each build, and buying upgrades for the first ${secs(res.horizon)} before saving on whichever build finishes soonest. Upgrades on the way are chosen for what they add to the fragments your idols need, and paid for with the others while you save. Level-ups and their stat points on the way are counted. A switch has to be at least 0.75% quicker to be suggested.`) : null,
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `It tries each build on its own, and switching between them partway. Each timeline runs to that path’s own level-up, since that’s when your builds need optimizing again, or to the end of your bank if that’s sooner. To compare them fairly, the gains are all over the same time: long enough for the best path to reach level ${res.level}. A switch has to win by at least 0.75% to be suggested, since less is about the noise.`),
-      res.aim === 'goal' ? null : h('p', { class: 'small' }, `Overall is how much faster your fragments improve you by the end. Each fragment counts by how much of your upgrading it pays for: how fast you earn it × how much its best upgrade adds. Right now that’s ${share}. One that’s too rare to simulate reliably counts for less, or not at all.`),
+      res.aim === 'goal' ? null : h('p', { class: 'small' }, `Overall is how much faster your fragments improve you by the end. Each fragment counts by how much of your upgrading it pays for: how fast you earn it × how much its best upgrade adds. Right now that’s ${share}. One that’s too rare to simulate reliably counts for less, or not at all (shown as –).${waiting(a, res.keys)}`),
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `A level counts only for its stat point (part of a level counts as that part), and fragments you haven’t spent count towards the next upgrade. So Overall isn’t just the columns added up.`),
       h('p', { class: 'small' }, 'An idol goal comes first when it’s within about 3 levels’ time. If it’s further away, the plan improves fragment gain first.'),
       h('p', { class: 'small' }, `Measured on the build that earns the most of each: ${res.keys.map((k) => `${KEY_LABEL[k]} on ${res.valuers[k].name}`).join(', ')}.`))) : null;
@@ -1378,7 +1398,8 @@ function planTab() {
 // Buy & check in moves you along the plan with your actual numbers; anything else that changes the
 // account is a deviation. Each counted check-in updates a Log entry for the session straight away.
 const followUi = { running: false, recheck: null };   // background re-plan after a check-in
-const FOLLOW_KEYS = ['bank', 'xp', 'com', 'rare', 'epic'];
+/** Fragment types to show while following: the account's, as far as the plan keeps track of them. */
+const followFrags = (f, a) => shownFrags(a).filter((k) => fragsOf(f).includes(k));
 
 const stepLabel = (s) => (!s ? 'nothing more in this plan' : s.type === 'buy' ? `${upgradeLabel(s.id)} ${s.from}→${s.to}`
   : s.type === 'craft' ? craftTitle(s).replace('Craft', 'craft') : s.type === 'switch' ? `switch to ${s.build}` : s.type === 'level' ? `Level ${s.level}${s.stat ? ` (+1 ${STAT_LABELS[s.stat]})` : ''}` : `a point in ${STAT_LABELS[s.stat]}`);
@@ -1494,12 +1515,13 @@ function followView(d, a) {
   const Y = f.anchor ? { ...f.anchor, bank: f.base.bank - f.anchor.t } : f.last ? shown(f, f.last.actual) : { bank: f.base.bank, level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
   const dx = f.last ? diffs(f, f.last.expected, f.last.actual, f.last.from) : null;
   const expCell = Y.level !== f.base.level ? `L${Y.level} · ${fmt(Y.exp)}` : fmt(Y.exp);
+  const frags = followFrags(f, a);
   const res = h('div', { class: 'table-wrap' }, h('table', { class: 'res-table' },
-    h('thead', {}, h('tr', {}, [f.real ? 'Played sec' : 'Banked sec', 'Exp', 'Common', 'Rare', 'Epic'].map((x) => h('th', { class: 'num' }, x)))),
+    h('thead', {}, h('tr', {}, [f.real ? 'Played sec' : 'Banked sec', 'Exp', ...frags.map((k) => CURRENCY_LABELS[k])].map((x) => h('th', { class: 'num' }, x)))),
     h('tbody', {},
       h('tr', {}, h('td', { class: 'num' }, fmt(f.real ? (f.used || 0) : Y.bank)), h('td', { class: 'num' }, expCell),
-        ['com', 'rare', 'epic'].map((k) => h('td', { class: 'num' }, fmt(Y.holdings[k], 2)))),
-      dx ? h('tr', { class: 'diff' }, FOLLOW_KEYS.map((k) => diffCell(k, dx[k]))) : null)));
+        frags.map((k) => h('td', { class: 'num' }, fmt(Y.holdings[k] || 0, 2)))),
+      dx ? h('tr', { class: 'diff' }, ['bank', 'xp', ...frags].map((k) => diffCell(k, dx[k]))) : null)));
 
   const used = f.used || 0;   // step times are shown from the last check-in
   const t0 = Date.parse(f.checked) - used * 1000;   // clock time at the plan's start
@@ -1529,7 +1551,7 @@ function followView(d, a) {
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(Math.max(0, f.horizon - used))),
       h('div', { class: 'step-what' }, h('strong', {}, f.toGoal ? 'Idol goal reached (on average)' : f.end.level > f.base.level ? `Level ${f.end.level} reached` : f.real ? 'End of the plan' : 'End of your bank'),
         h('div', { class: 'muted tiny' }, `Level ${f.end.level}, ${fmt(f.end.exp)} Exp · `,
-          ['com', 'rare', 'epic'].map((k) => `${CURRENCY_LABELS[k]} ${fmt(f.end.holdings[k], 2)}`).join(' · '))), h('span')),
+          fragList(frags, f.end.holdings))), h('span')),
     h('div', { class: 'row wrap' },
       h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in (no purchase)'),
       f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check the plan') : null,
@@ -1580,9 +1602,9 @@ function followCheckIn(i) {
   const played = f.real ? Math.round((f.used || 0) + Math.max(0, Date.now() - Date.parse(f.checked)) / 1000) : null;
   const pre = f.real ? shown(f, at ? (played > expectedAt(f, done).t ? expectedAt(f, done, played) : expectedAt(f, done)) : expectedAt(f, f.next, played))
     : at ? shown(f, expectedAt(f, done))
-      : { bank: a.banked_seconds || 0, level: a.arch_level, exp: a.current_exp || 0, holdings: { com: a.holdings.com || 0, rare: a.holdings.rare || 0, epic: a.holdings.epic || 0 } };
+      : { bank: a.banked_seconds || 0, level: a.arch_level, exp: a.current_exp || 0, holdings: Object.fromEntries(FRAG_KEYS.map((k) => [k, a.holdings[k] || 0])) };
   const v = { bank: f.real ? 0 : Math.max(0, Math.round(pre.bank)), played, level: pre.level, exp: Math.round(pre.exp * 100) / 100,
-    holdings: Object.fromEntries(['com', 'rare', 'epic'].map((k) => [k, Math.max(0, Math.round(pre.holdings[k] * 100) / 100)])) };
+    holdings: Object.fromEntries(followFrags(f, a).map((k) => [k, Math.max(0, Math.round(pre.holdings[k] * 100) / 100)])) };
   // Crafting: how many of each idol you own now, only for the types in the goal.
   const craft = s && s.type === 'craft' ? s : null;
   const idolTypes = craft || end ? craftTypes(f).filter((t) => (craft && craft.idol === t) || wantedIdols(a, t).length) : [];
@@ -1849,7 +1871,6 @@ function queuePredictions() {
 }
 const predOf = (e) => { const p = logPreds.get(`${e.id}|${D().settings.rateSeeds}`); return p && p !== 'pending' && !p.error ? p : null; };
 
-const LOG_LABEL = { xp: 'Exp', com: 'Common', rare: 'Rare', epic: 'Epic' };
 const ratioText = (r) => (r == null ? '–' : `${fmt(r * 100, 1)}%`);
 
 function trackCard(a, d) {
@@ -1866,7 +1887,7 @@ function trackCard(a, d) {
   }
   const b = d.builds.find((x) => x.id === open.buildId);
   const end = { banked: a.banked_seconds, level: a.arch_level, exp: a.current_exp || 0,
-    holdings: { com: a.holdings.com || 0, rare: a.holdings.rare || 0, epic: a.holdings.epic || 0 } };
+    holdings: Object.fromEntries(shownFrags(a).map((k) => [k, a.holdings[k] || 0])) };
   const bought = purchasesSince(open, a);
   const num = (label, val, set, opts) => numberField(label, val, set, opts);
   const form = h('div', {},
@@ -1875,12 +1896,12 @@ function trackCard(a, d) {
       num('Level now', end.level, (v) => setAcc('Level', (x) => { x.arch_level = v; }))),
     h('div', { class: 'grid2' },
       num('Exp now', end.exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }), { decimals: true, help: `of ${fmt(expToNext(end.level))}` })),
-    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic'].map((k) => num(`${CURRENCY_LABELS[k]} now`, end.holdings[k],
+    h('div', { class: 'grid4 holdings' }, shownFrags(a).map((k) => num(`${CURRENCY_LABELS[k]} now`, end.holdings[k],
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: true, step: 0.01 }))));
   const noteEl = h('input', { type: 'text', placeholder: 'Note (optional)', class: 'note-input' });
   return h('section', { class: 'card' }, h('h2', {}, 'Tracking a bank'),
     h('p', { class: 'small' }, `${open.build} since ${new Date(open.date).toLocaleString()} · started with ${secs(open.banked)} banked, level ${open.level}, ${fmt(open.exp)} Exp, `
-      + ['com', 'rare', 'epic'].map((k) => `${fmt(open.holdings[k], 2)} ${CURRENCY_LABELS[k]}`).join(', ')),
+      + shownFrags(a).filter((k) => open.holdings[k] != null).map((k) => `${fmt(open.holdings[k], 2)} ${CURRENCY_LABELS[k]}`).join(', ')),
     h('p', { class: 'muted small' }, 'When you’ve finished, enter where you are now (these also update your account). A fragment you leave unchanged isn’t counted.'),
     form,
     h('p', { class: 'small' }, bought.length ? `Bought: ${bought.map((p) => `${upgradeLabel(p.id)} ${p.from}→${p.to}${p.cost ? ` (${cost(p.cost)})` : ''}`).join(', ')}` : 'No purchases marked since you started.'),
@@ -1895,7 +1916,7 @@ function trackCard(a, d) {
 
 function quickForm(a, d) {
   const b = activeBuild();
-  const v = { seconds: 0, startLevel: a.arch_level, startExp: 0, endLevel: a.arch_level, endExp: 0, com: null, rare: null, epic: null };
+  const v = { seconds: 0, startLevel: a.arch_level, startExp: 0, endLevel: a.arch_level, endExp: 0, ...Object.fromEntries(FRAG_KEYS.map((k) => [k, null])) };
   const f = (label, k, opts = {}) => h('label', { class: 'field' }, h('span', {}, label),
     h('input', { type: 'number', inputmode: opts.decimals ? 'decimal' : 'numeric', value: v[k] ?? '', placeholder: opts.placeholder || '', step: opts.decimals ? 0.01 : 1, min: 0,
       oninput: (e) => { const x = parseFloat(e.target.value); v[k] = Number.isFinite(x) ? x : (opts.nullable ? null : 0); } }));
@@ -1907,7 +1928,7 @@ function quickForm(a, d) {
     h('div', { class: 'grid2' }, f('Banked seconds used', 'seconds')),
     h('div', { class: 'grid2' }, f('Level at start', 'startLevel'), f('Exp at start', 'startExp', { decimals: true })),
     h('div', { class: 'grid2' }, f('Level at end', 'endLevel'), f('Exp at end', 'endExp', { decimals: true })),
-    h('div', { class: 'grid4 holdings' }, ['com', 'rare', 'epic'].map((k) => f(`${CURRENCY_LABELS[k]} earned`, k, { decimals: true, nullable: true, placeholder: 'skip' }))),
+    h('div', { class: 'grid4 holdings' }, shownFrags(a).map((k) => f(`${CURRENCY_LABELS[k]} earned`, k, { decimals: true, nullable: true, placeholder: 'skip' }))),
     h('button', { class: 'secondary', onclick: () => {
       const bb = d.builds.find((x) => x.id === buildId);
       if (!bb || !(v.seconds > 0)) { toast('Enter the banked seconds used.'); return; }
@@ -1924,7 +1945,7 @@ function entryCard(e, p) {
     const pred = !q ? '…' : q.high - q.low > q.value * 0.002
       ? `${fmt(q.low, k === 'xp' ? 0 : 2)}–${fmt(q.high, k === 'xp' ? 0 : 2)}` : fmt(q.value, k === 'xp' ? 0 : 2);
     return h('div', { class: 'log-line' },
-      h('span', {}, LOG_LABEL[k]),
+      h('span', {}, FX_LABEL[k]),
       h('span', { class: 'num' }, fmt(e.earned[k], k === 'xp' ? 0 : 2)),
       h('span', { class: 'num muted' }, pred),
       h('span', { class: 'num strong' }, q ? ratioText(q.ratio) : ''));
@@ -1950,10 +1971,10 @@ function logTab() {
   const out = [trackCard(a, d)];
   out.push(h('section', { class: 'card' }, h('h2', {}, 'Actual vs predicted'),
     h('p', { class: 'muted small' }, 'Actual ÷ predicted over all results. 100% means the engine got it right; above 100% means you earned more than it predicts.'),
-    LOG_KEYS.map((k) => h('div', { class: 'rate' }, h('span', {}, LOG_LABEL[k]),
+    LOG_KEYS.filter((k) => k === 'xp' || sum[k] || shownFrags(a).includes(k)).map((k) => h('div', { class: 'rate' }, h('span', {}, FX_LABEL[k]),
       h('span', { class: 'num' }, sum[k] ? `${ratioText(sum[k].ratio)}` : '–',
         h('span', { class: 'muted tiny' }, sum[k] ? ` over ${sum[k].n} result${sum[k].n > 1 ? 's' : ''}` : ' no results yet')))),
-    !sum.com && !sum.rare && !sum.epic ? h('p', { class: 'muted tiny' }, 'Fragment rates have no checks yet: tracking a bank adds one.') : null));
+    !FRAG_KEYS.some((k) => sum[k]) ? h('p', { class: 'muted tiny' }, 'Fragment rates have no checks yet: tracking a bank adds one.') : null));
   out.push(h('section', { class: 'card' }, h('h2', {}, 'Results'),
     entries.length ? entries.map((e) => entryCard(e, predOf(e))) : h('p', { class: 'muted' }, 'No results yet.'),
     quickForm(a, d),
@@ -1993,8 +2014,7 @@ function goPlan() {
 /** One field at a time: level, EXP, floor, banked seconds, fragments. Then saves and plans. */
 function checkIn() {
   const a = D().account;
-  const holdKeys = ['com', 'rare', 'epic', 'gems'].filter((k) => k !== 'gems' || a.holdings.gems > 0)
-    .concat(['leg', 'myth', 'div'].filter((k) => a.holdings[k] > 0));
+  const holdKeys = [...shownFrags(a), ...(a.holdings.gems > 0 ? ['gems'] : [])];
   const v = { level: a.arch_level, exp: a.current_exp || 0, floor: a.current_max_floor, banked: a.banked_seconds || 0,
     ...Object.fromEntries(holdKeys.map((k) => [k, a.holdings[k] || 0])) };
   const steps = [
@@ -2048,10 +2068,6 @@ function accountTab() {
     if (v > d.account.arch_level) for (const b of d.builds) b.reoptimize = true;
     d.account.arch_level = v;
   }, { quiet: true });
-  const usedCurrencies = new Set(UPGRADE_IDS.filter((id) => !upgradeLock(id, a))
-    .map((id) => UPGRADE_COST_DATA[id].currency || 'com'));
-  const holdingKeys = HOLDING_KEYS.filter((k) => ['com', 'rare', 'epic', 'leg', 'gems'].includes(k)
-    || usedCurrencies.has(k) || a.holdings[k] > 0);
 
   return [
     h('section', { class: 'card checkin' },
@@ -2074,8 +2090,7 @@ function accountTab() {
       numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
         { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` })),
     h('section', { class: 'card' }, h('h2', {}, 'Holdings'),
-      h('div', { class: 'grid2' }, holdingKeys.map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
-        (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 })))),
+      h('div', { class: 'grid2' }, holdingFields(a))),
     idolsCard(a),
     upgradesCard(a),
     otherSettings(a),

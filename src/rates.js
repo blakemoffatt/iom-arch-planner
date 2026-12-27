@@ -1,7 +1,7 @@
 // What a build earns: rates per banked second/hour, floors, and time to the next level.
 import { rate, reach, mean, COL } from './stats.js';
 import { buildState } from './account.js';
-import { expToNext } from './gamedata.js';
+import { expToNext, FRAG_KEYS } from './gamedata.js';
 
 export const RATE_SEEDS = 20000;
 
@@ -22,7 +22,7 @@ export async function buildRates(pool, account, build, n = RATE_SEEDS) {
   return {
     n,
     xp,
-    com: frag(1), rare: frag(2), epic: frag(3), leg: frag(4),
+    ...Object.fromEntries(FRAG_KEYS.map((k, i) => [k, frag(i + 1)])),
     runSeconds: mean(rows, COL.time, n),
     avgFloor: mean(rows, COL.floor, n),
     reach: { floor: target, ...reach(rows, target, n) },

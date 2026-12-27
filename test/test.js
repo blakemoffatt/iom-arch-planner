@@ -1,6 +1,6 @@
 // Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
 import { fromOptimizerExport, engineState, buildState, taps, shareFrom, adoptLevels, accountDiffs, newBuild, unassigned } from '../src/account.js';
-import { upgradeName, expToNext, nextCost, upgradeLock, statBudget, statCaps, nextStageUnlocks } from '../src/gamedata.js';
+import { upgradeName, expToNext, nextCost, upgradeLock, upgradeCap, statBudget, statCaps, nextStageUnlocks, fragsFor, upgradesFrom, UPGRADE_IDS, UPGRADE_COST_DATA } from '../src/gamedata.js';
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
@@ -12,7 +12,7 @@ import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget, targetOf, planContext, planLegs, planToLevel } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
-import { newFollow, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep } from '../src/follow.js';
+import { newFollow, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf } from '../src/follow.js';
 import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
 import { optimize, optimizeKey, neighbours, evenSplit, fitSplit } from '../src/optimize.js';
 import { expBetween, startSnapshot, finishEntry, predict, summarize } from '../src/log.js';
@@ -342,6 +342,55 @@ await test('Switching builds: one plan across both, unplaced points placed after
 });
 
 // ---- optimizer (step 5) ----
+await test('Fragment types: Legendary, Mythic and Divine show from the stage they first appear, or once you need them', () => {
+  const a = imported.lvl30_exp.account, at = (stage, more = {}) => ({ ...a, current_max_floor: stage, ...more });
+  const shows = (acc, goals) => fragsFor(acc, goals).slice(3).join();
+  must(shows(at(11)) === '' && shows(at(12)) === 'leg' && shows(at(20)) === 'leg,myth' && shows(at(50)) === 'leg,myth,div', 'by stage');
+  must(shows(at(7, { holdings: { ...a.holdings, leg: 0.5 } })) === 'leg' && shows(at(7), ['myth']) === 'myth', 'or sooner if you hold some or an idol goal needs them');
+  must(upgradesFrom(at(13), 'leg') === 'stage 17' && upgradesFrom(at(17), 'leg') === null && upgradesFrom(at(13), 'div') === 'Ascension 1' && upgradesFrom(at(13), 'rare') === null, 'when upgrades that cost them open');
+});
+await test('Legendary counts like any other fragment: rates, rankings, plans, Active mode and the Log', async () => {
+  // A made-up account far enough in: level 80, max stage 22, most upgrades nearly done.
+  const a = JSON.parse(JSON.stringify(imported.lvl30_rare.account));
+  Object.assign(a, { arch_level: 80, current_max_floor: 22, current_exp: 0, banked_seconds: 20000 });
+  for (const id of UPGRADE_IDS) {
+    if (!upgradeLock(id, a) && ['com', 'rare', 'epic'].includes(UPGRADE_COST_DATA[id].currency)) a.upgrade_levels[id] = Math.max(a.upgrade_levels[id] | 0, Math.floor(upgradeCap(id, a) * 0.8));
+  }
+  a.holdings = { ...a.holdings, com: 0, rare: 0, epic: 0, leg: 30 };
+  const b = { ...newBuild('Rare', 'rare', { Str: 30, Agi: 19, Per: 16, Luck: 15 }, a), id: 'deep' };
+  const rates = await buildRates(pool, a, b, 5000);
+  must(rates.leg.value > 0 && rates.leg.half95 < 0.1 * rates.leg.value, 'it earns Legendary');
+  const rows = (await rank(pool, a, b, 'leg', { minSeeds: 1000, maxSeeds: 5000, lookahead: false })).rows;
+  must(rows.some((x) => x.cost.currency === 'leg') && rows.every((x) => x.fx.leg) && rows.some((x) => x.clearGain), 'ranked for Legendary, with its own upgrades');
+  const res = await nextTarget(pool, a, [b], { bank: 20000, rateSeeds: 5000, maxSeeds: 5000 });
+  must(res.keys.join() === 'com,rare,epic,leg,myth' && res.weights.leg > 0 && !res.tooRare.includes('leg') && Number.isFinite(res.paths[0].value.leg), 'the plan counts it');
+  const p = res.paths[0].plan, i = p.steps.findIndex((s) => s.type === 'buy' && s.cost.currency === 'leg');
+  must(i >= 0, 'and buys upgrades with it');
+  const f = newFollow(a, b, p, { horizon: Math.round(p.end.t), level: 81 });
+  const E = shown(f, expectedAt(f, i + 1)), P = points(f)[i + 1];
+  must(Math.abs(E.holdings.leg - p.steps[i].after.holdings.leg) < 1e-6 && P.spent.leg > 0, 'Active mode follows it');
+  const later = rebase(f, 0, { t: 100, level: 80, exp: 10, holdings: { ...a.holdings, leg: 0 } });
+  must(later.steps[i].t > f.steps[i].t, 'and waits for it when you have less');
+  const snap = startSnapshot(a, b), after = { ...a, upgrade_levels: { ...a.upgrade_levels, [p.steps[i].id]: p.steps[i].to } };
+  const e = finishEntry(snap, after, b, { banked: 10000, level: 80, exp: 500, holdings: { ...a.holdings, leg: 25 } });
+  must(Math.abs(e.earned.leg - (25 - 30 + e.spent.leg)) < 1e-9 && e.spent.leg > 0, 'the Log counts what was spent');
+  return { ok: true, detail: `Legendary weight ${(res.weights.leg * 100).toFixed(0)}%, first bought ${p.steps[i].name}` };
+});
+await test('Plans and tracked banks from before Legendary carry on with the three they started with', () => {
+  const acc = { banked_seconds: 10000, arch_level: 30, current_exp: 100, holdings: { com: 5, rare: 0, epic: 0, leg: 2 }, upgrade_levels: {} };
+  const p = { steps: [{ t: 1000, type: 'buy', id: 9, from: 21, to: 22, cost: { currency: 'com', amount: 23 }, after: { level: 30, exp: 200, holdings: { com: 0, rare: 1, epic: 0 } } }],
+    end: { t: 2000, level: 30, exp: 300, holdings: { com: 18, rare: 2, epic: 0 } } };
+  const f = newFollow(acc, { id: 'r', name: 'Rare', stats: {} }, p, { horizon: 2000, level: 31 });
+  const three = ({ com, rare, epic }) => ({ com, rare, epic });
+  const old = { ...f, base: { ...f.base, holdings: three(f.base.holdings) }, steps: f.steps.map((s) => ({ ...s, after: { ...s.after, holdings: three(s.after.holdings) } })), end: { ...f.end, holdings: three(f.end.holdings) } };
+  must(fragsOf(old).join() === 'com,rare,epic' && fragsOf(f).length === 6, 'knows which it has');
+  const g = rebase(old, 1, { t: 900, level: 30, exp: 190, holdings: { com: 1, rare: 1, epic: 0, leg: 3 } });
+  const E = shown(g, expectedAt(g, 1)), dx = diffs(g, expectedAt(g, 2), actualPoint(g, { bank: 8000, level: 30, exp: 300, holdings: { com: 19, rare: 2, epic: 0, leg: 3 } }, expectedAt(g, 2).spent));
+  must(json(E.holdings) === json({ com: 1, rare: 1, epic: 0 }) && !('leg' in dx) && Object.values(dx).every((x) => Number.isFinite(x.diff)), 'no Legendary, and no broken numbers');
+  const real = imported.lvl30_rare.account, b = { id: 'r', name: 'Rare', stats: imported.lvl30_rare.stats }, snap = startSnapshot(real, b);
+  const e = finishEntry({ ...snap, holdings: three(snap.holdings) }, real, b, { banked: 0, level: 30, exp: 900, holdings: { com: 4, rare: 3, epic: 0.1, leg: 2 } });
+  must(e.earned.leg == null && !('leg' in e.spent) && Number.isFinite(e.earned.epic), 'a tracked bank, too');
+});
 await test('Optimizer moves: same total, within caps, no duplicates; even split fills the budget', () => {
   const a = imported.lvl30_exp.account, st = imported.lvl30_exp.stats;
   const ns = neighbours(a, st);

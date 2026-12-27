@@ -1,11 +1,11 @@
 // Which build to run: the run planner for every saved build, same seeds, same bank and holdings.
 import { plan } from './planner.js';
-import { GOALS } from './gamedata.js';
+import { GOALS, FRAG_KEYS } from './gamedata.js';
 
 /** Targets a comparison can measure time to. */
 export function targetFor(goal, account, amount) {
   if (goal === 'exp') return { level: account.arch_level + 1 };
-  if (['com', 'rare', 'epic'].includes(goal)) return { frag: goal, amount: Math.max(0.01, +amount || 0) };
+  if (FRAG_KEYS.includes(goal)) return { frag: goal, amount: Math.max(0.01, +amount || 0) };
   return null;   // floor push: compared on the chance per run at the end of the bank
 }
 
@@ -38,9 +38,7 @@ export async function compareBuilds(pool, account, builds, goal, {
   const best = {
     eta: stop ? pick((r) => r.eta, false) : null,
     xp: pick((r) => r.atBank.earned.xp),
-    com: pick((r) => r.atBank.earned.com),
-    rare: pick((r) => r.atBank.earned.rare),
-    epic: pick((r) => r.atBank.earned.epic),
+    ...Object.fromEntries(FRAG_KEYS.map((k) => [k, pick((r) => r.atBank.earned[k])])),
     reach: pick((r) => r.atBank.rates.reach),
   };
   return { goal, label: GOALS[goal].label, stop, bank, purchases, rows, best };

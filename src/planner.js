@@ -6,14 +6,13 @@
 // Earnings between events are expected values (rate × time). Gems aren't earned in Arch.
 import { rate, reach, COL } from './stats.js';
 import { buildState, unassigned } from './account.js';
-import { expToNext, FRAGS } from './gamedata.js';
+import { expToNext, FRAG_KEYS } from './gamedata.js';
 import { rank, goalMetric } from './roi.js';
 import { RATE_SEEDS } from './rates.js';
 
 const MAX_STEPS = 80;
 /** Smallest gain worth spending on in a plan (relative, 0.001 = 0.1%); smaller ones just delay better buys. */
 export const MIN_GAIN = 0.001;
-const FRAG_KEYS = FRAGS.slice(1);   // com, rare, epic, leg, myth, div (dirt isn't a currency)
 
 /** Per-second rates (EXP and each fragment) and floor chance for one state, seeds 1..n. */
 export async function ratesOf(pool, state, n, targetFloor) {

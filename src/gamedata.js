@@ -6,7 +6,7 @@ export {
 } from '../vendor/arch/game_data.js';
 import {
   UPGRADE_NAMES, ASC1_LOCKED_UPGS, ASC2_LOCKED_UPGS, UPGRADE_LEVEL_REQS, UPGRADE_COST_DATA,
-  INTERNAL_UPGRADE_CAPS, calculateUpgradeCost, enforceUpgradeCap,
+  INTERNAL_UPGRADE_CAPS, BLOCK_MIN_FLOORS, calculateUpgradeCost, enforceUpgradeCap,
 } from '../vendor/arch/game_data.js';
 
 export const STATS = ['Str', 'Agi', 'Per', 'Int', 'Luck', 'Div', 'Corr'];
@@ -15,6 +15,8 @@ export const STAT_LABELS = { Str: 'Strength', Agi: 'Agility', Per: 'Perception',
 
 // Fragment tiers by engine index (frag0..frag6 in sim rows).
 export const FRAGS = ['dirt', 'com', 'rare', 'epic', 'leg', 'myth', 'div'];
+/** The fragment types you can hold (dirt isn't one), commonest first. */
+export const FRAG_KEYS = FRAGS.slice(1);
 export const CURRENCY_LABELS = { gems: 'Gems', com: 'Common', rare: 'Rare', epic: 'Epic',
   leg: 'Legendary', myth: 'Mythic', div: 'Divine' };
 export const HOLDING_KEYS = ['com', 'rare', 'epic', 'leg', 'myth', 'div', 'gems'];
@@ -22,11 +24,25 @@ export const HOLDING_KEYS = ['com', 'rare', 'epic', 'leg', 'myth', 'div', 'gems'
 export const BLOCK_IDS = ['dirt', 'com', 'rare', 'epic', 'leg', 'myth', 'div']
   .flatMap((t) => [1, 2, 3, 4].map((n) => t + n));
 
+/** The first stage each fragment type's blocks appear on: { com: 1, …, leg: 12, myth: 20, div: 50 }. */
+export const FRAG_STAGE = Object.fromEntries(FRAG_KEYS.map((k) => [k, BLOCK_MIN_FLOORS[`${k}1`]]));
+
+/**
+ * The fragment types that matter to an account, so the later ones don't clutter the app before
+ * their time. Common, Rare and Epic always do; the others from the stage their blocks first appear
+ * on, or sooner if you hold some or have an idol goal that needs them (`goalTypes`).
+ */
+export const fragsFor = (a, goalTypes = []) => FRAG_KEYS.filter((k) => ['com', 'rare', 'epic'].includes(k)
+  || (a.current_max_floor | 0) >= FRAG_STAGE[k] || (a.holdings && a.holdings[k] > 0) || goalTypes.includes(k));
+
 export const GOALS = {
   exp: { label: 'Exp', short: 'Exp' },
   com: { label: 'Common Fragment farming', short: 'Common' },
   rare: { label: 'Rare Fragment farming', short: 'Rare' },
   epic: { label: 'Epic Fragment farming', short: 'Epic' },
+  leg: { label: 'Legendary Fragment farming', short: 'Legendary' },
+  myth: { label: 'Mythic Fragment farming', short: 'Mythic' },
+  div: { label: 'Divine Fragment farming', short: 'Divine' },
   floor: { label: 'Stage push', short: 'Stage' },
 };
 
@@ -134,6 +150,15 @@ export function nextStageUnlocks(a) {
     if (need === stage) ids.push(id);
   }
   return ids.length ? { stage, ids } : null;
+}
+
+/** When the first upgrade paid in a currency opens ('stage 17', or 'Ascension 1'), or null if one's open now. */
+export function upgradesFrom(a, currency) {
+  const mine = UPGRADE_IDS.filter((id) => UPGRADE_COST_DATA[id].currency === currency);
+  if (!mine.length || mine.some((id) => !upgradeLock(id, a))) return null;
+  const stage = (id) => UPGRADE_LEVEL_REQS[id] ?? 0;
+  const asc = mine.filter((id) => !/^Ascension/.test(upgradeLock(id, a))).sort((x, y) => stage(x) - stage(y));
+  return asc.length ? `stage ${stage(asc[0])}` : upgradeLock(mine[0], a);
 }
 
 /** All upgrade ids with cost data, in id order. */

@@ -3,13 +3,13 @@
 // An entry keeps the engine state at the start (and at the end, if upgrades were bought or stats
 // changed), the banked seconds used, and what was earned. The prediction is rate × seconds for the
 // start state; with a different end state it's a range between the two, shown as its midpoint.
-import { expToNext, FRAGS } from './gamedata.js';
+import { expToNext, FRAG_KEYS } from './gamedata.js';
 import { buildState, taps, newId } from './account.js';
 import { costRange } from './roi.js';
 import { rate, COL } from './stats.js';
 
-export const LOG_KEYS = ['xp', 'com', 'rare', 'epic'];
-const COLS = { xp: COL.xp, com: COL.frag(FRAGS.indexOf('com')), rare: COL.frag(FRAGS.indexOf('rare')), epic: COL.frag(FRAGS.indexOf('epic')) };
+export const LOG_KEYS = ['xp', ...FRAG_KEYS];
+const COLS = { xp: COL.xp, ...Object.fromEntries(FRAG_KEYS.map((k, i) => [k, COL.frag(i + 1)])) };
 
 /** EXP earned going from (level l0, exp e0) to (level l1, exp e1). */
 export function expBetween(l0, e0, l1, e1) {
@@ -25,7 +25,7 @@ export function startSnapshot(account, build) {
     buildId: build.id, build: build.name,
     banked: account.banked_seconds,
     level: account.arch_level, exp: account.current_exp || 0,
-    holdings: { com: account.holdings.com || 0, rare: account.holdings.rare || 0, epic: account.holdings.epic || 0 },
+    holdings: Object.fromEntries(FRAG_KEYS.map((k) => [k, account.holdings[k] || 0])),
     upgrade_levels: { ...account.upgrade_levels },
     stats: { ...build.stats }, tap: taps(build),
     state: buildState(account, build),
@@ -46,17 +46,19 @@ export function purchasesSince(snap, account) {
 }
 
 /**
- * Finishes a tracked bank. end: { banked (seconds left), level, exp, holdings {com, rare, epic} }.
+ * Finishes a tracked bank. end: { banked (seconds left), level, exp, holdings { com, rare, … } }.
  * Fragments earned = end holdings − start holdings + what the purchases cost (a fragment left
  * unchanged, with nothing spent on it, isn't counted). end.crafted: fragments spent on idols, { rare: N, … }.
  */
 export function finishEntry(snap, account, build, end, note = '') {
   const purchases = purchasesSince(snap, account);
-  const spent = { com: 0, rare: 0, epic: 0 };
+  // (A bank tracked since before 2026-12-27.4 only started with Common, Rare and Epic.)
+  const frags = FRAG_KEYS.filter((k) => snap.holdings[k] != null);
+  const spent = Object.fromEntries(frags.map((k) => [k, 0]));
   for (const p of purchases) if (p.cost && p.cost.currency in spent) spent[p.cost.currency] += p.cost.amount;
   for (const k in spent) spent[k] += (end.crafted && end.crafted[k]) || 0;
   const earned = { xp: expBetween(snap.level, snap.exp, end.level, end.exp) };
-  for (const k of ['com', 'rare', 'epic']) {
+  for (const k of frags) {
     // Unchanged and nothing spent: most likely not updated, so not counted.
     const untouched = end.holdings[k] === snap.holdings[k] && !spent[k];
     earned[k] = end.holdings[k] == null || untouched ? null : end.holdings[k] - snap.holdings[k] + spent[k];
@@ -72,12 +74,12 @@ export function finishEntry(snap, account, build, end, note = '') {
 }
 
 /** A result typed in after the fact, predicted with the account and build as they are now. */
-export function quickEntry(account, build, { seconds, startLevel, startExp, endLevel, endExp, com, rare, epic, note = '' }) {
+export function quickEntry(account, build, { seconds, startLevel, startExp, endLevel, endExp, note = '', ...frags }) {
   return {
     id: newId(), date: new Date().toISOString().slice(0, 10), build: build.name,
     kind: endLevel > startLevel ? 'level' : 'bank', seconds,
     start: { level: startLevel, exp: startExp }, end: { level: endLevel, exp: endExp },
-    earned: { xp: expBetween(startLevel, startExp, endLevel, endExp), com: com ?? null, rare: rare ?? null, epic: epic ?? null },
+    earned: { xp: expBetween(startLevel, startExp, endLevel, endExp), ...Object.fromEntries(FRAG_KEYS.map((k) => [k, frags[k] ?? null])) },
     purchases: [], state: buildState(account, build), end_state: null, note,
   };
 }

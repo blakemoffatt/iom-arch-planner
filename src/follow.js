@@ -7,11 +7,12 @@
 //   xpTot  Exp earned since then (across level-ups)
 //   gross  fragments held + fragments the plan has spent since then
 // What you hold is gross − spent, where spent counts the plan's purchases done so far.
-import { expToNext } from './gamedata.js';
+import { expToNext, FRAG_KEYS } from './gamedata.js';
 import { expBetween } from './log.js';
 
-export const FOLLOW_FRAGS = ['com', 'rare', 'epic'];
-const pick = (h) => Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, (h && h[k]) || 0]));
+const pick = (h, keys = FRAG_KEYS) => Object.fromEntries(keys.map((k) => [k, (h && h[k]) || 0]));
+/** The fragments a followed plan keeps track of. (Ones started before 2026-12-27.4: Common, Rare and Epic.) */
+export const fragsOf = (f) => FRAG_KEYS.filter((k) => k in f.base.holdings);
 
 /** Changes in any of these (or in the build's stats) mean you've left the plan. */
 export function snapKey(account, build) {
@@ -74,11 +75,12 @@ export function legsLeft(phases, used, switched) {
  * After a check-in, the one you're at (`anchor`) is your actual numbers.
  */
 export function points(f) {
-  const out = [{ t: 0, xpTot: 0, gross: { ...f.base.holdings }, spent: pick({}) }];
-  const spent = pick({});
+  const keys = fragsOf(f);
+  const out = [{ t: 0, xpTot: 0, gross: { ...f.base.holdings }, spent: pick({}, keys) }];
+  const spent = pick({}, keys);
   const at = (t, level, exp, holdings) => ({
     t, xpTot: expBetween(f.base.level, f.base.exp, level, exp),
-    gross: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, holdings[k] + spent[k]])), spent: { ...spent },
+    gross: Object.fromEntries(keys.map((k) => [k, (holdings[k] || 0) + spent[k]])), spent: { ...spent },
   });
   for (const s of f.steps) {
     if ((s.type === 'buy' || s.type === 'craft') && s.cost && s.cost.currency in spent) spent[s.cost.currency] += s.cost.amount;
@@ -88,7 +90,7 @@ export function points(f) {
   out.push(at(f.end.t, f.end.level, f.end.exp, f.end.holdings));
   const n = f.anchor;
   if (n && out[n.done]) {
-    const gross = Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, n.holdings[k] + out[n.done].spent[k]]));
+    const gross = Object.fromEntries(keys.map((k) => [k, (n.holdings[k] || 0) + out[n.done].spent[k]]));
     out[n.done] = { ...out[n.done], t: n.t, xpTot: expBetween(f.base.level, f.base.exp, n.level, n.exp), gross };
   }
   return out;
@@ -100,20 +102,20 @@ export function points(f) {
  * and move to when you'd really get to them.
  */
 export function rebase(f, done, now) {
-  const P = points(f);
+  const P = points(f), keys = fragsOf(f);
   const segs = f.steps.concat([null]).map((s, i) => {
     const a = P[i], b = P[i + 1], dt = b.t - a.t;
-    return dt > 1e-6 ? { xp: (b.xpTot - a.xpTot) / dt, frag: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, (b.gross[k] - a.gross[k]) / dt])) } : null;
+    return dt > 1e-6 ? { xp: (b.xpTot - a.xpTot) / dt, frag: Object.fromEntries(keys.map((k) => [k, (b.gross[k] - a.gross[k]) / dt])) } : null;
   });
   // A step at the same moment as the one before it has no rate of its own: use the nearest one.
-  const none = { xp: 0, frag: pick({}) };
+  const none = { xp: 0, frag: pick({}, keys) };
   const rateOf = (i) => segs.slice(i).find(Boolean) || segs.slice(0, i).reverse().find(Boolean) || none;
-  const holdings = pick(now.holdings);
+  const holdings = pick(now.holdings, keys);
   const anchor = { done, t: now.t, level: now.level, exp: now.exp, holdings };
   const spent = { ...P[done].spent };
   let t = now.t, xpTot = expBetween(f.base.level, f.base.exp, now.level, now.exp);
-  const gross = Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, holdings[k] + spent[k]]));
-  const go = (r, dt) => { t += dt; xpTot += r.xp * dt; for (const k of FOLLOW_FRAGS) gross[k] += r.frag[k] * dt; };
+  const gross = Object.fromEntries(keys.map((k) => [k, holdings[k] + spent[k]]));
+  const go = (r, dt) => { t += dt; xpTot += r.xp * dt; for (const k of keys) gross[k] += r.frag[k] * dt; };
   const here = () => { const v = shown(f, { bank: 0, xpTot, gross, spent }); return { level: v.level, exp: v.exp, holdings: v.holdings }; };
   const steps = f.steps.map((s, i) => {
     if (i < done) return s;
@@ -205,7 +207,7 @@ export function expectedAt(f, done, used = null) {
   const lerp = (p, q) => p + (q - p) * x;
   return {
     t: used, bank: bankAt(used), xpTot: lerp(prev.xpTot, nxt.xpTot),
-    gross: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, lerp(prev.gross[k], nxt.gross[k])])), spent: { ...prev.spent },
+    gross: Object.fromEntries(fragsOf(f).map((k) => [k, lerp(prev.gross[k], nxt.gross[k])])), spent: { ...prev.spent },
   };
 }
 
@@ -214,7 +216,7 @@ export function expectedAt(f, done, used = null) {
 export function actualPoint(f, v, spent) {
   return {
     t: f.real ? v.played : f.base.bank - v.bank, bank: f.real ? 0 : v.bank, xpTot: expBetween(f.base.level, f.base.exp, v.level, v.exp),
-    gross: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, (v.holdings[k] || 0) + spent[k]])), spent: { ...spent },
+    gross: Object.fromEntries(fragsOf(f).map((k) => [k, (v.holdings[k] || 0) + spent[k]])), spent: { ...spent },
   };
 }
 
@@ -222,7 +224,7 @@ export function actualPoint(f, v, spent) {
 export function shown(f, p) {
   let level = f.base.level, exp = f.base.exp + p.xpTot;
   while (exp >= expToNext(level)) { exp -= expToNext(level); level++; }
-  return { bank: p.bank, level, exp, holdings: Object.fromEntries(FOLLOW_FRAGS.map((k) => [k, p.gross[k] - p.spent[k]])) };
+  return { bank: p.bank, level, exp, holdings: Object.fromEntries(fragsOf(f).map((k) => [k, (p.gross[k] || 0) - (p.spent[k] || 0)])) };
 }
 
 /**
@@ -237,7 +239,7 @@ export function diffs(f, E, A, from = { t: 0, xpTot: 0, gross: f.base.holdings }
     bank: { diff: E.t - A.t, rel: rel(E.t - A.t, E.t - from.t) },
     xp: { diff: A.xpTot - E.xpTot, rel: rel(A.xpTot - E.xpTot, E.xpTot - from.xpTot) },
   };
-  for (const k of FOLLOW_FRAGS) out[k] = { diff: A.gross[k] - E.gross[k], rel: rel(A.gross[k] - E.gross[k], E.gross[k] - from.gross[k]) };
+  for (const k of fragsOf(f)) out[k] = { diff: A.gross[k] - E.gross[k], rel: rel(A.gross[k] - E.gross[k], E.gross[k] - from.gross[k]) };
   return out;
 }
 

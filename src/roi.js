@@ -4,21 +4,17 @@ import { compare, DEFAULTS, BLOCK } from './sim.js';
 import { Z99, COL } from './stats.js';
 import { buildState, unassigned } from './account.js';
 import {
-  STATS, UPGRADE_IDS, upgradeLock, upgradeCap, calculateUpgradeCost, ascTier, statCaps, upgradeName, nextStageUnlocks,
+  STATS, FRAG_KEYS, CURRENCY_LABELS, UPGRADE_IDS, upgradeLock, upgradeCap, calculateUpgradeCost, ascTier, statCaps, upgradeName, nextStageUnlocks,
 } from './gamedata.js';
 
 /** Every rate a row also reports (relative change on the same runs). */
-export const ALSO = { xp: COL.xp, com: COL.frag(1), rare: COL.frag(2), epic: COL.frag(3) };
+export const ALSO = { xp: COL.xp, ...Object.fromEntries(FRAG_KEYS.map((k, i) => [k, COL.frag(i + 1)])) };
 
 /** What a goal measures. Rate goals are per banked second; floor push is chance per run. */
 export function goalMetric(goal, account) {
-  switch (goal) {
-    case 'com': return { type: 'rate', col: 3, label: 'Common' };
-    case 'rare': return { type: 'rate', col: 4, label: 'Rare' };
-    case 'epic': return { type: 'rate', col: 5, label: 'Epic' };
-    case 'floor': return { type: 'reach', floor: (account.current_max_floor | 0) + 1, label: 'stage push' };
-    default: return { type: 'rate', col: 1, label: 'Exp' };
-  }
+  if (goal === 'floor') return { type: 'reach', floor: (account.current_max_floor | 0) + 1, label: 'stage push' };
+  if (FRAG_KEYS.includes(goal)) return { type: 'rate', col: ALSO[goal], label: CURRENCY_LABELS[goal] };
+  return { type: 'rate', col: COL.xp, label: 'Exp' };
 }
 
 /** Total cost of going from `from` to `to`; null if levels cost different currencies (#8). */
@@ -150,7 +146,7 @@ export async function rank(pool, account, build, goal, {
   return { metric, rows, seedCap: cap, unassigned: unassigned(account, build) };
 }
 
-/** Relative change in every rate: { xp|com|rare|epic: { gain, half95, clear } or null when the rate is 0 }. */
+/** Relative change in every rate: { xp|com|rare|epic|leg|myth|div: { gain, half95, clear } or null when the rate is 0 }. */
 function fxOf(r) {
   if (!r.also) return null;
   const out = {};

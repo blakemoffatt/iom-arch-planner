@@ -2,13 +2,14 @@
 // push), on shared seeds. Used for an optimizer result's side effects and for valuing where a
 // stretch of banked time leaves you.
 import { rateDiff, reachDiff, COL } from './stats.js';
+import { FRAG_KEYS } from './gamedata.js';
 
-export const EFFECT_KEYS = ['xp', 'com', 'rare', 'epic'];
-const COLS = { xp: COL.xp, com: COL.frag(1), rare: COL.frag(2), epic: COL.frag(3) };
+export const EFFECT_KEYS = ['xp', ...FRAG_KEYS];
+const COLS = { xp: COL.xp, ...Object.fromEntries(FRAG_KEYS.map((k, i) => [k, COL.frag(i + 1)])) };
 
 /**
  * effects(pool, baseState, candState, n, floor) →
- *   { xp|com|rare|epic: { base, cand, rel, relHalf95 }, reach: { base, cand, diff, half95 }, n }
+ *   { xp|com|rare|epic|leg|myth|div: { base, cand, rel, relHalf95 }, reach: { base, cand, diff, half95 }, n }
  * rel: relative change (0.02 = +2%), null when the base rate is 0.
  */
 export async function effects(pool, baseState, candState, n, floor) {
