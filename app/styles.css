@@ -107,6 +107,11 @@ textarea { font: 12px/1.4 ui-monospace, Menlo, monospace; margin-top: 8px; resiz
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px 20px; margin: 12px 0; }
 .stat { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .stat-name { font-weight: 700; min-width: 0; }
+/* Arch level, max stage and Obelisk level side by side. */
+.levels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }
+.levels .field { margin: 6px 0; }
+.levels input.step-in { flex: 0 1 3.4em; min-width: 0; }
+.idol-goals > .small { display: block; }
 .stepper { display: flex; align-items: center; gap: 6px; flex: none; }
 .rocker { display: flex; flex-direction: column; width: 34px; height: 52px; border-radius: 10px; overflow: hidden;
   border: 1px solid var(--accent); background: var(--accent-soft); flex: none; }

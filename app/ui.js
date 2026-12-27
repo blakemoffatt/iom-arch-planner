@@ -2045,7 +2045,7 @@ function accountTab() {
   }, { quiet: true });
   const usedCurrencies = new Set(UPGRADE_IDS.filter((id) => !upgradeLock(id, a))
     .map((id) => UPGRADE_COST_DATA[id].currency || 'com'));
-  const holdingKeys = HOLDING_KEYS.filter((k) => ['com', 'rare', 'epic', 'gems'].includes(k)
+  const holdingKeys = HOLDING_KEYS.filter((k) => ['com', 'rare', 'epic', 'leg', 'gems'].includes(k)
     || usedCurrencies.has(k) || a.holdings[k] > 0);
 
   return [
@@ -2055,16 +2055,19 @@ function accountTab() {
         h('button', { onclick: checkIn }, 'Check in'),
         h('button', { class: 'secondary', onclick: goPlan }, 'Update plan'))),
     h('section', { class: 'card' }, h('h2', {}, 'Progress'),
-      h('div', { class: 'field' }, h('span', {}, 'Arch level'),
-        stepper(a.arch_level, setLevel, { min: 1, max: 999, label: 'Arch level' }),
-        h('span', { class: 'muted tiny' }, `Stat points: ${statBudget(a)}`)),
-      numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
-        { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` }),
-      numberField('Max stage reached', a.current_max_floor, (v) => setAcc('Max stage', (x) => { x.current_max_floor = Math.max(1, v); }),
-        { min: 1, help: 'Unlocks upgrades and sets the stage-push target' }),
+      h('div', { class: 'levels' },
+        h('div', { class: 'field' }, h('span', {}, 'Arch level'),
+          stepper(a.arch_level, setLevel, { min: 1, max: 999, label: 'Arch level' }),
+          h('span', { class: 'muted tiny' }, `Stat points: ${statBudget(a)}`)),
+        h('div', { class: 'field' }, h('span', {}, 'Max stage'),
+          stepper(a.current_max_floor, (v) => setAcc(`Max stage ${v}`, (x) => { x.current_max_floor = v; }),
+            { min: 1, max: 999, label: 'Max stage reached' })),
+        h('div', { class: 'field' }, h('span', {}, 'Obelisk level'),
+          stepper(a.obelisk_level, (v) => setAcc(`Obelisk level ${v}`, (x) => { x.obelisk_level = v; }),
+            { min: 1, max: 999, label: 'Obelisk level' }))),
       numberField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
-      numberField('Obelisk level', a.obelisk_level ?? '', (v) => setAcc('Obelisk level', (x) => { x.obelisk_level = Math.max(1, v); }),
-        { min: 1, help: 'From the main game. Some idols need it to unlock' })),
+      numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
+        { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` })),
     h('section', { class: 'card' }, h('h2', {}, 'Holdings'),
       h('div', { class: 'grid2' }, holdingKeys.map((k) => numberField(CURRENCY_LABELS[k], a.holdings[k],
         (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 })))),
@@ -2185,13 +2188,14 @@ function goalLine(a, type) {
     g.blocked.map((b) => h('span', { class: 'warn-text' }, ` ${b.name}: ${b.why} first (crafting can’t do that).`)));
 }
 
-/** "Current goal: 5× Minos (you have 0)", for every idol with a goal, however deep its box is folded. */
+/** "Current goal: 5× Minos (Rare)" with "You have 0" under it, for every idol with a goal, however deep its box is folded. */
 function idolGoalText(a) {
   const goals = IDOL_TYPES.flatMap((type) => shownIdols(a, type)).filter((i) => ((a.idol_goals || {})[i.id] | 0) > 0).map((i) => {
     const want = Math.min(i.cap, a.idol_goals[i.id] | 0), have = idolCount(a, i);
-    return `${fmt(want)}× ${i.name} (${have >= want ? 'done' : `you have ${fmt(have)}`})`;
+    return h('p', { class: 'idol-goals' }, h('strong', {}, 'Current goal: '), `${fmt(want)}× ${i.name} (${CURRENCY_LABELS[i.type]})`,
+      h('span', { class: 'muted small' }, have >= want ? `Done: you have ${fmt(have)}` : `You have ${fmt(have)}`));
   });
-  return goals.length ? h('p', { class: 'idol-goals' }, h('strong', {}, `Current goal${goals.length > 1 ? 's' : ''}: `), goals.join(', ')) : null;
+  return goals.length ? goals : null;
 }
 
 /** Idols you own per type, the next craft cost from the game, and what's unlocked. */
