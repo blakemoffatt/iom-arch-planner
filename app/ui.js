@@ -2,7 +2,7 @@
 import * as store from './store.js';
 import {
   STATS, STAT_LABELS, GOALS, CURRENCY_LABELS, BLOCK_IDS, EXTERNAL_UI_GROUPS,
-  UPGRADE_IDS, upgradeName, upgradeLabel, statEffects, upgradeCap, upgradeLock, nextCost, statBudget, statCaps, expToNext,
+  UPGRADE_IDS, UPGRADE_COST_DATA, upgradeName, upgradeLabel, statEffects, upgradeCap, upgradeLock, nextCost, statBudget, statCaps, expToNext,
   FRAG_KEYS, fragsFor, upgradesFrom,
 } from '../src/gamedata.js';
 import {
@@ -66,10 +66,16 @@ const relRange = (half, value) => {
 
 /** The fragment types to show for an account: Legendary, Mythic and Divine only once they matter. */
 const shownFrags = (a) => fragsFor(a, IDOL_TYPES.filter((t) => shownIdols(a, t).some((i) => ((a.idol_goals || {})[i.id] | 0) > 0)));
+/** Fields in even rows: 3 on one line, 4 as 2 and 2, 5 as 2 and 3. */
+const ROWS = { 4: [2, 2], 5: [2, 3], 6: [3, 3], 7: [2, 2, 3] };
+const inRows = (els) => {
+  let i = 0;
+  return h('div', { class: 'holds' }, (ROWS[els.length] || [els.length]).map((n) => h('div', { class: 'trio', style: `--n:${n}` }, els.slice(i, i += n))));
+};
 /** Gems are only shown as something you hold if you ask for it: Arch doesn't earn them. */
 const showGems = () => !!D().settings.showGems;
 /** Holdings boxes: every fragment type shown (and Gems if they're on; the Plan leaves them out). */
-const holdingFields = (a, { gems = showGems() } = {}) => h('div', { class: 'trio' }, [...shownFrags(a), ...(gems ? ['gems'] : [])].map((k) => bigField(typeName(k), gameFrag(a.holdings[k] || 0),
+const holdingFields = (a, { gems = showGems() } = {}) => inRows([...shownFrags(a), ...(gems ? ['gems'] : [])].map((k) => bigField(typeName(k), gameFrag(a.holdings[k] || 0),
   (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems' })));
 /** A bulleted list. Items can be text, elements or arrays of them; empty ones are left out. */
 const bullets = (items, cls = '') => h('ul', { class: `bul ${cls}` }, items.filter((x) => x != null && x !== false && x !== '').map((x) => h('li', {}, x)));
@@ -1610,9 +1616,10 @@ function followView(d, a) {
       h('div', { class: 'step-what' }, h('strong', {}, f.toGoal ? 'Idol goal reached (on average)' : f.end.level > f.base.level ? `Level ${f.end.level} reached` : f.real ? 'End of the plan' : 'End of your bank'),
         bullets([`Level ${f.end.level}`, `${fmt(f.end.exp)} Exp`, ...fragItems(frags, f.end.holdings)], 'fx')), h('span')),
     h('div', { class: 'row wrap' },
-      h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in (no purchase)'),
-      f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check the plan') : null,
-      f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & plan the next target') : null)));
+      h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in'),
+      f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check plan') : null,
+      f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Plan Complete') : null,
+      h('button', { class: 'secondary small-btn', onclick: () => stopFollowing(false) }, 'Exit Active mode'))));
   return out;
 }
 
@@ -1765,21 +1772,21 @@ function followCheckIn(i) {
     if (!touched) countBox.checked = !rt;
   }
   const body = h('div', { class: 'follow-dlg' },
-    end ? h('p', { class: 'small' }, 'Next, a new target is planned from these.') : null,
+    end ? h('p', { class: 'small' }, 'Enter your final numbers. Then you leave Active mode.') : null,
     h('p', { class: 'small muted' }, at || f.real ? 'What the plan expects. Change any that differ.' : 'Your numbers now.'),
     craft ? h('p', { class: 'small' }, `${craftTitle(craft)} in game for ${cost(craft.cost)}, then tap ▲ on the ones you got. Stop early if you reach your goal.`) : null,
     idols.map((g) => g.el),
     h('div', { class: 'grid2' },
       f.real ? field('Seconds played (since you started)', () => v.played, (x) => { v.played = x; reTap(); }, true)
         : bankRow(),
-      field('Arch level', () => v.level, (x) => { v.level = Math.max(1, x); }, true),
-      field(typeName('xp', 'Current Exp'), () => Math.floor(v.exp), (x) => { v.exp = x; }, false),
-      ...holdKeys.map(holdField)),
+      field('Arch level', () => v.level, (x) => { v.level = Math.max(1, x); }, true)),
+    field(typeName('xp', 'Current Exp'), () => Math.floor(v.exp), (x) => { v.exp = x; }, false),
+    inRows(holdKeys.map(holdField)),
     warnEl, tapEl,
     h('label', { class: 'choice' }, countBox, h('span', {}, 'Count in the Log')));
   idols.forEach(idolRows);
   check();
-  const title = craft ? `${craftTitle(craft)}: check in` : end ? 'End of the plan: check in' : !s ? 'Check in' : s.type === 'switch' ? `Switched to ${s.build}: check in` : s.type === 'level' ? `Level ${s.level}: check in` : `Bought ${upgradeLabel(s.id)} ${s.to}: check in`;
+  const title = craft ? `${craftTitle(craft)}: check in` : end ? 'Plan complete: check in' : !s ? 'Check in' : s.type === 'switch' ? `Switched to ${s.build}: check in` : s.type === 'level' ? `Level ${s.level}: check in` : `Bought ${upgradeLabel(s.id)} ${s.to}: check in`;
   const answer = dialog(title, body, [{ label: 'Cancel', value: '' }, { label: 'Done', value: 'ok', primary: true }]);
   okBtn = body.closest('dialog').querySelector('button[value="ok"]');
   check();
@@ -1863,7 +1870,7 @@ function followCheckIn(i) {
     if (counted) toast(`Checked in and saved to the Log`);
     // The goal is met: the same as finishing the plan.
     if (hadGoal && !openGoals(D().account).length) { stopFollowing(true); toast('Idol goal reached! Planning your next target.'); }
-    else if (end) stopFollowing(true);
+    else if (end) stopFollowing(false);
     else recheckFollow({ got: got.join(' and '), adopt: offPlan && !got.length ? 'crafted' : false });
   });
 }
@@ -2006,7 +2013,7 @@ function trackCard(a, d) {
       bankField('Banked seconds left', end.banked, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
       bigField('Arch level', end.level, (v) => setAcc('Level', (x) => { x.arch_level = Math.max(1, v); }))),
     bigField(typeName('xp', 'Current Exp'), Math.floor(end.exp), (v) => setAcc('Exp', (x) => { x.current_exp = Math.max(0, v); }), { help: h('span', { class: 'muted tiny' }, `of ${fmt(expToNext(end.level))}`) }),
-    h('div', { class: 'trio' }, shownFrags(a).map((k) => bigField(typeName(k), gameFrag(end.holdings[k]),
+    inRows(shownFrags(a).map((k) => bigField(typeName(k), gameFrag(end.holdings[k]),
       (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = Math.max(0, v); }), { decimals: true }))));
   const noteEl = h('input', { type: 'text', placeholder: 'Note (optional)', class: 'note-input' });
   return h('section', { class: 'card' }, h('h2', {}, `Tracking ${open.build}`),
@@ -2114,36 +2121,61 @@ function numberField(label, value, onSet, { step = 1, min = 0, help = null, deci
     help ? h('span', { class: 'muted tiny' }, help) : null);
 }
 
-/** "120k", "1.5k" or "120,000" as a number, or NaN. */
-const readK = (text) => Math.round(readNum(text));
 
-/** A box for banked seconds: takes "120k", and offers it for a typed 120 since a phone's number pad has no k. */
+/**
+ * A box for banked seconds, with a k switch beside it: lit, the number is thousands ("114" k is
+ * 114,000 sec); grey, it's plain seconds. It starts lit from 100,000, where the game shows k too.
+ * A number of 1,000 or more is always plain seconds, so typing one in full turns k off.
+ * The switch saves by itself: iPhones don't count a number a script changed as an edit.
+ */
+let kPick = null;   // { value, on }: k set by hand for this value, so a redraw keeps it
 function bankInput(value, { onInput = null, onChange = null } = {}) {
-  const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: withCommas(value) });
-  // Offered only while a short number is being typed, and says what you'd get: "114" → "114,000?"
-  const full = () => { const x = readNum(input.value); return x >= 100 && x < 1000 ? Math.round(x * 1000) : null; };
-  const offer = () => {
-    const x = document.activeElement === input && input.value !== shown ? full() : null;
-    k.hidden = x === null;
-    if (x !== null) k.textContent = `Make it ${withCommas(x)}`;
+  const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off' });
+  const total = h('span', { class: 'muted tiny k-total' });
+  const k = h('button', { type: 'button', class: 'k-btn', 'aria-label': 'Thousands of seconds' }, 'k');
+  let now = value, pref = false, edited = false;
+  const num = () => readNum(input.value.replace(/k/i, ''));
+  const lit = () => pref && num() < 1000;
+  const read = () => { const x = num(); return Number.isFinite(x) ? Math.round(x * (lit() ? 1000 : 1)) : NaN; };
+  const paint = () => {
+    const on = lit();
+    k.classList.toggle('on', on);
+    k.setAttribute('aria-pressed', on ? 'true' : 'false');
+    total.textContent = on ? `${withCommas(edited ? read() : now)} sec` : '';
   };
-  const shown = withCommas(value);
-  const k = h('button', { type: 'button', class: 'k-btn', hidden: true, onclick: () => {
-    if (full() === null) return;
-    input.value = withCommas(full());
-    input.dispatchEvent(new Event('input'));
-    // Still being typed in: it's saved when you leave the box, like any other.
-    if (document.activeElement !== input) input.dispatchEvent(new Event('change'));
-  } });
-  input.addEventListener('input', offer);
-  input.addEventListener('blur', () => { k.hidden = true; });
-  // Pressing it mustn't take you out of the box first: that saves, and redraws the page under your finger.
-  k.addEventListener('pointerdown', (e) => e.preventDefault());
-  k.addEventListener('mousedown', (e) => e.preventDefault());
-  if (onInput) input.addEventListener('input', () => { const x = readK(input.value); if (Number.isFinite(x)) onInput(x); });
-  if (onChange) input.addEventListener('change', () => { const x = readK(input.value); if (Number.isFinite(x)) onChange(x); else input.value = withCommas(value); });
-  const el = h('span', { class: 'with-k' }, input, k);
-  el.input = input;
+  const show = (on) => { edited = false; pref = on; input.value = on ? withCommas((now >= 100000 ? gameBank(now) : now) / 1000, 3) : withCommas(now); paint(); };
+  const save = () => {
+    if (!edited) return;
+    const x = read();
+    if (!Number.isFinite(x)) { show(pref); return; }
+    if (x === now) return;
+    now = x; kPick = { value: x, on: lit() };
+    if (onChange) onChange(x);
+  };
+  const flip = () => {
+    const on = !lit(), x = num();
+    // Typed a short number: k says what it means. Otherwise it's the same time, shown the other way.
+    if (edited && x < 1000) { pref = on; paint(); if (onInput) onInput(read()); save(); return; }
+    if (edited && Number.isFinite(x)) save();
+    if (on && now >= 1e6) return;
+    kPick = { value: now, on };
+    show(on);
+  };
+  show(kPick && kPick.value === value ? kPick.on : value >= 100000 && value < 1e6);
+  input.addEventListener('input', () => {
+    edited = true;
+    if (/k/i.test(input.value)) { pref = true; input.value = input.value.replace(/k/gi, ''); }
+    paint();
+    if (onInput && Number.isFinite(read())) onInput(read());
+  });
+  input.addEventListener('change', save);
+  input.addEventListener('blur', save);
+  // On release, before the box loses focus: that saves and redraws the page, and the tap would be lost.
+  for (const t of ['pointerdown', 'mousedown']) k.addEventListener(t, (e) => e.preventDefault());
+  k.addEventListener('pointerup', (e) => { e.preventDefault(); flip(); });
+  k.addEventListener('click', (e) => { e.preventDefault(); if (e.detail === 0) flip(); });   // keyboard only
+  const el = h('span', { class: 'with-k' }, input, k, total);
+  el.input = input; el.read = () => (edited ? read() : now);
   return el;
 }
 const bankField = (label, value, onChange) => h('label', { class: 'field big-field' }, h('span', {}, label), bankInput(value, { onChange }));
@@ -2200,7 +2232,7 @@ function checkIn() {
     const box = bank ? bankInput(gameBank(v.banked)) : h('input', { type: 'number', inputmode: st.int ? 'numeric' : 'decimal', value: frag ? gameFrag(v[st.k]) : v[st.k], min: st.min ?? 0, step: st.int ? 1 : 'any' });
     const input = bank ? box.input : box;
     const read = () => {
-      const x = bank ? readK(input.value) : st.int ? parseInt(input.value, 10) : parseFloat(input.value);
+      const x = bank ? box.read() : st.int ? parseInt(input.value, 10) : parseFloat(input.value);
       if (!Number.isFinite(x)) return;
       // Left as the game shows it: keep the exact number.
       v[st.k] = bank ? settleBank(x, v.banked) : frag ? settleFrag(x, v[st.k]) : Math.max(st.min ?? 0, x);
@@ -2437,14 +2469,16 @@ function upgradesCard(a) {
     if (lock && !(a.upgrade_levels[id] > 0)) locked.push([id, lock]); else open.push(id);
   }
   const setLvl = (id, v) => setAcc(`${upgradeLabel(id)} level ${v}`, (x) => { x.upgrade_levels[id] = v; });
+  // By what the next level costs, as on the Upgrades tab.
+  const typeOf = (id) => (nextCost(id, a) || UPGRADE_COST_DATA[id]).currency;
   return foldCard('acc-upgrades', '', h('h2', {}, 'Upgrades'),
-    h('div', { class: 'upgrades' }, open.map((id) => {
+    CURRENCY_ORDER.filter((c) => open.some((id) => typeOf(id) === c)).map((c) => foldSub(`acc-upg-${c}`, 'upgrades', h('h3', {}, typeName(c, c === 'gems' ? 'Gem' : null)), open.filter((id) => typeOf(id) === c).map((id) => {
       const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
       return h('div', { class: 'upg' },
         h('div', { class: 'upg-name' }, nameEl(id),
           h('div', { class: 'muted small' }, nc ? `Next: ${cost(nc)}` : 'Maxed')),
         stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id), cap }));
-    })),
+    }))),
     locked.length ? details('acc-locked', `Locked upgrades (${locked.length})`,
       h('ul', { class: 'small muted' }, locked.map(([id, why]) => h('li', {}, `${upgradeLabel(id)}: ${why}`)))) : null);
 }
@@ -2519,7 +2553,7 @@ function helpTab() {
     ['account', 'Account',
       ['Your numbers', 'Tap any number to change it. A dotted line under it means it’s editable.',
         'Check In goes through your level, Exp, stage, banked time and fragments one at a time.',
-        'For banked seconds over 100,000, type the thousands the game shows, like 120, then tap “Make it 120,000”.'],
+        'For banked seconds, the k button switches between thousands and plain seconds. Blue is on: 114 k is 114,000 sec.'],
       ['Fragments', 'Legendary shows from max stage 12, Mythic from 20 and Divine from 50.',
         'They show sooner if you hold some or have an idol goal that needs them.'],
       ['Idols', 'Enter how many of each you own, crafted or from tokens.',
@@ -2582,6 +2616,8 @@ function helpTab() {
       ['If your numbers look too high', 'If you tapped crosshairs, enter how many. That usually explains it.',
         'Otherwise the game probably ran in real time, and that check-in is left out of the Log.',
         'Rounding never sets it off: fragments over 100 and banked time over 100,000 are allowed for.'],
+      ['Finishing', 'Plan Complete takes your final numbers and leaves Active mode. Optimize your builds if you levelled up, then plan again.',
+        'Exit Active mode leaves without a check-in.'],
       ['Without banked time', 'The plan runs in real time. Check-ins fill in the seconds since your last one.']],
     ['log', 'Log',
       [null, 'It compares what you really earned with what was predicted. 100% is spot on, and higher means you earned more.',

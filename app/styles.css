@@ -477,7 +477,7 @@ button { border-radius: 12px; font-weight: 600; font-size: 1.05rem; }
 .big-field input:focus { outline: none; border-bottom: 2px solid var(--accent); }
 .big-field .with-k { justify-content: center; align-items: center; position: relative; }
 .big-field .with-k input { flex: 0 1 auto; }
-.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 14px; }
+.trio { display: grid; grid-template-columns: repeat(var(--n, 3), minmax(0, 1fr)); gap: 4px 14px; }
 .trio .big-field { margin: 8px 0; }
 .trio .big-field input { font-size: 1.45rem; }
 .grid2 .big-field input { font-size: 1.45rem; }
@@ -598,8 +598,16 @@ td.num, .rate .num, .stat-fx, .log-line .num { font-family: var(--game); }
 .tiny { font-size: .88rem; }
 .tab { font-size: 1.15rem; }
 .with-k { position: relative; }
-.with-k .k-btn { position: absolute; z-index: 5; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); width: auto; margin: 0; padding: 8px 14px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .45); }
 .gem-tip { border-color: var(--t-gems); }
 .gem-tip h3 { margin-top: 0; }
 .gem-tip > .link { display: block; margin: 8px auto 0; }
-.k-btn[hidden] { display: none; }
+.with-k { flex-wrap: wrap; }
+.with-k .k-btn { position: absolute; right: 0; top: 2px; width: 42px; height: 40px; margin: 0; padding: 0; border-radius: 10px; font-size: 1.15rem; font-weight: 400;
+  background: transparent; color: var(--muted); border: 1px solid var(--line); opacity: .75; touch-action: manipulation; }
+.with-k .k-btn.on { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; opacity: 1; }
+.with-k .k-total { flex-basis: 100%; text-align: center; }
+.with-k .k-total:empty { display: none; }
+.grid2 .big-field .with-k, .checkin-dlg .with-k { padding-right: 48px; }
+.upgrades > summary { margin-top: 14px; }
+.upgrades > summary h3 { font-size: 1.15rem; }
+.big-field .with-k input { max-width: 6.4em; }
