@@ -67,10 +67,14 @@ const relRange = (half, value) => {
 /** The fragment types to show for an account: Legendary, Mythic and Divine only once they matter. */
 const shownFrags = (a) => fragsFor(a, IDOL_TYPES.filter((t) => shownIdols(a, t).some((i) => ((a.idol_goals || {})[i.id] | 0) > 0)));
 /** Holdings boxes: every fragment type shown, and Gems. */
-const holdingFields = (a) => [...shownFrags(a), 'gems'].map((k) => numberField(CURRENCY_LABELS[k], gameFrag(a.holdings[k] || 0),
-  (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems', step: k === 'gems' ? 1 : 0.01 }));
-/** "Common 12.00 · Rare 3.40 · …" */
-const fragList = (keys, holdings) => keys.map((k) => `${CURRENCY_LABELS[k]} ${held(holdings[k])}`).join(' · ');
+const holdingFields = (a) => h('div', { class: 'trio' }, [...shownFrags(a), 'gems'].map((k) => bigField(typeName(k), gameFrag(a.holdings[k] || 0),
+  (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems' })));
+/** A bulleted list. Items can be text, elements or arrays of them; empty ones are left out. */
+const bullets = (items, cls = '') => h('ul', { class: `bul ${cls}` }, items.filter((x) => x != null && x !== false && x !== '').map((x) => h('li', {}, x)));
+/** A fragment type (or Exp, Gems, a stage) in its own colour. */
+const typeName = (k, text = null) => h('span', { class: `t-${k}` }, text ?? (k === 'xp' ? 'Exp' : k === 'floor' ? 'Stage' : CURRENCY_LABELS[k]));
+/** ["Common 12.00", "Rare 3.40", …] */
+const fragItems = (keys, holdings) => keys.map((k) => [typeName(k), ` ${held(holdings[k])}`]);
 /** Fragments held, as the game shows them: whole numbers from 100. */
 const held = (x) => fmt(gameFrag(x || 0), x >= 100 ? 0 : 2);
 /** Options for a build's priority: farming only what the account can earn (or the one already picked). */
@@ -160,21 +164,30 @@ function dialog(title, body, buttons) {
   });
 }
 
+/** A small ⓘ that opens a short explanation: for the few places where you'd wonder on the spot. */
+function info(title, ...points) {
+  return h('button', { type: 'button', class: 'i-btn', 'aria-label': `About: ${title}`, onclick: (e) => {
+    e.preventDefault(); e.stopPropagation();   // it can sit in a label or a card's folding header
+    dialog(title, bullets(points), [{ label: 'Got it', value: 'ok', primary: true }]);
+  } }, 'i');
+}
+
 // ---- header and tabs -----------------------------------------------------------------------
 function tabs() {
   const has = !!D().account;
   return has
-    ? [['account', 'Account'], ['builds', 'Builds'], ['upgrades', 'Upgrades'], ['plan', 'Plan'], ['log', 'Log'], ['crosshairs', 'Crosshairs'], ['settings', 'Settings'], ['help', 'Help']]
-    : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'Help']];
+    ? [['account', 'Account'], ['builds', 'Builds'], ['upgrades', 'Upgrades'], ['plan', 'Plan'], ['log', 'Log'], ['crosshairs', 'Crosshairs'], ['settings', 'Settings'], ['help', 'How to use']]
+    : [['setup', 'Setup'], ['settings', 'Settings'], ['help', 'How to use']];
 }
 
 function header() {
   const a = D().account;
   const sub = a
-    ? `Level ${a.arch_level} · max stage ${a.current_max_floor} · ${fmt(a.current_exp)} / ${fmt(expToNext(a.arch_level))} Exp`
+    ? [`Level ${a.arch_level}`, `Stage ${a.current_max_floor}`, `${fmt(a.current_exp)} / ${fmt(expToNext(a.arch_level))} Exp`].map((x) => h('span', { class: 'pill' }, x))
     : 'Set up your account to start';
   return h('header', {},
-    h('div', { class: 'title' }, h('div', { class: 'title-row' }, h('h1', {}, 'Arch Planner'), syncChip()), h('p', { class: 'sub' }, sub)),
+    h('div', { class: 'title' }, h('div', { class: 'title-row' }, h('h1', {}, 'Arch Planner'), h('span', { class: 'title-side' }, syncChip(),
+      ui.tab === 'help' ? null : h('button', { class: 'help-btn', 'aria-label': 'How to use this tab', onclick: () => openHelp(ui.tab === 'plan' && D().follow ? 'active' : ui.tab) }, '?'))), h('p', { class: 'sub' }, sub)),
     h('nav', { class: 'tabs' }, tabs().map(([id, label]) => h('button', {
       class: 'tab' + (ui.tab === id ? ' on' : ''), onclick: () => { ui.tab = id; render(); },
     }, label))));
@@ -240,7 +253,7 @@ async function importOptimizer(save) {
   let name = `${GOALS[goal].short} build`;
   for (let i = 2; taken.has(name); i++) name = `${GOALS[goal].short} build ${i}`;
 
-  const statLine = STATS.filter((s) => imp.stats[s]).map((s) => `${STAT_LABELS[s]} ${imp.stats[s]}`).join(' · ') || 'no stats';
+  const statLine = STATS.filter((s) => imp.stats[s]).map((s) => `${STAT_LABELS[s]} ${imp.stats[s]}`).join(', ') || 'no stats';
   const nameIn = h('input', { value: name, required: true });
   const goalIn = h('select', {}, goalOptions(imp.account, goal));
   const builds = D().builds;
@@ -302,10 +315,8 @@ function buildsTab() {
     const ok = d.builds.filter((b) => canOptimize(a, b));
     const idle = ok.filter((b) => !jobActive(b.id));
     out.push(h('section', { class: 'card' },
-      h('div', { class: 'row' },
-        h('button', { class: 'small-btn', disabled: !idle.length, onclick: () => queueOptimize(ok.map((b) => b.id)) },
-          ok.length && !idle.length ? 'Optimizing…' : 'Optimize all'),
-        h('span', { class: 'muted tiny' }, 'Runs each build’s optimizer in turn. Results stay on each card until you apply or close them.')),
+      h('button', { class: 'hero-btn', disabled: !idle.length, onclick: () => queueOptimize(ok.map((b) => b.id)) },
+        ok.length && !idle.length ? 'Optimizing…' : 'Optimize All'),
       batchStatus()));
   }
   for (const b of d.builds) out.push(buildCard(a, b));
@@ -315,8 +326,6 @@ function buildsTab() {
       if (name == null) return;
       change(`Added ${name}`, (dd) => { dd.builds.push(newBuild(name.trim() || 'New build', 'exp', {}, dd.account)); });
     } }, 'Add a blank build')));
-  out.push(h('p', { class: 'muted small center' },
-    `Rates use the same ${fmt(d.settings.rateSeeds)} simulated runs (seeds) for every build, so differences between builds aren’t luck.`));
   queueRates();
   return out;
 }
@@ -436,11 +445,12 @@ function stopJob(id) {
   else { opt.jobs.delete(id); opt.queue = opt.queue.filter((x) => x !== id); render(); }
 }
 
-const splitText = (s) => STATS.filter((k) => s[k]).map((k) => `${STAT_LABELS[k]} ${s[k]}`).join(' · ');
+const splitItems = (s) => STATS.filter((k) => s[k]).map((k) => `${STAT_LABELS[k]} ${s[k]}`);
+const splitText = (s) => splitItems(s).join(', ');
 const splitDiff = (from, to) => STATS.filter((k) => (from[k] | 0) !== (to[k] | 0))
   .map((k) => `${STAT_LABELS[k]} ${from[k] | 0}→${to[k] | 0}`).join(', ');
 
-/** "EXP +0.6% · Rare −1.2% …": green or red when clear of the noise, grey when not. */
+/** ["Exp +0.6%", "Rare −1.2%", …]: green or red when clear of the noise, grey when not. */
 function effectsLine(fx, a) {
   const part = (label, rel, half) => {
     if (rel == null) return null;
@@ -455,7 +465,7 @@ function effectsLine(fx, a) {
     parts.push(h('span', { class: Math.abs(r.diff) > r.half95 ? (r.diff > 0 ? 'good' : 'bad') : 'muted' },
       `stage ${(a.current_max_floor | 0) + 1} ${r.diff >= 0 ? '+' : '−'}${fmt(Math.abs(r.diff) * 100, 2)} pts`));
   }
-  return h('p', { class: 'small effects' }, 'Effect on everything: ', parts.filter(Boolean).flatMap((x, i) => (i ? [' · ', x] : [x])));
+  return bullets(parts, 'fx');
 }
 
 function optimizePanel(a, b) {
@@ -484,10 +494,10 @@ function optimizePanel(a, b) {
   const stale = job.key !== optKey(a, b);
   const staleNote = stale ? h('p', { class: 'warn small' }, 'This build’s stats or priority, or your levels or upgrades, changed since this ran. Tap Optimize to run it again.') : null;
   const runs = details(`opt-runs-${b.id}`, 'What it tried',
-    o.runs.map((r) => h('p', { class: 'small' }, h('strong', {}, `From ${r.label}: `),
-      r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`).join(', ') : r.joined ? '' : 'no clearly better move',
-      r.joined ? `${r.moves.length ? ', then ' : ''}same search as from ${r.joined}` : '',
-      ` → ${splitText(r.stats)}`, r.desc ? ` · ${gainText(r.desc, metric)} vs this build` : '')),
+    o.runs.map((r) => h('div', { class: 'small tried' }, h('h4', {}, `From ${r.label}`), bullets([
+      ...(r.moves.length ? r.moves.map((m) => `${m.label} (${gainText(m, metric)})`) : r.joined ? [] : ['No clearly better move']),
+      r.joined ? `${r.moves.length ? 'Then the' : 'The'} same search as from ${r.joined}` : null,
+      h('b', {}, `Ends at ${splitText(r.stats)}`), r.desc ? `${gainText(r.desc, metric)} vs this build` : null]))),
     h('p', { class: 'muted tiny' }, `${fmt(o.checked)} splits checked in ${fmt(o.ms / 1000, 1)} sec${o.timedOut ? ' (stopped at the time limit)' : ''}.`));
   if (!o.gain || !o.clear) {
     return h('div', { class: 'opt' + (stale ? ' stale' : '') }, staleNote,
@@ -497,10 +507,11 @@ function optimizePanel(a, b) {
   }
   return h('div', { class: 'opt' + (stale ? ' stale' : '') },
     staleNote,
-    h('p', { class: 'small' }, h('strong', { class: 'good' }, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`)),
-    h('p', { class: 'small' }, `${splitDiff(o.start, o.best)}`),
-    o.effects ? effectsLine(o.effects, a) : null,
-    h('p', { class: 'muted tiny' }, splitText(o.best)),
+    h('p', { class: 'opt-win good' }, `Better split: ${gainText(o.gain, metric)} ${metric.type === 'reach' ? 'per run' : metric.label}`),
+    h('div', { class: 'opt-cols' },
+      h('div', {}, h('h4', {}, 'Move points'), bullets(splitDiff(o.start, o.best).split(', '))),
+      o.effects ? h('div', {}, h('h4', {}, 'What changes'), effectsLine(o.effects, a)) : null),
+    h('p', { class: 'muted small' }, `New split: ${splitText(o.best)}`),
     runs,
     h('div', { class: 'row wrap' },
       h('button', { class: 'small-btn', disabled: stale, onclick: () => {
@@ -526,7 +537,7 @@ function optimizePanel(a, b) {
 function capNote(a, b, caps) {
   const main = STATS.filter((s) => caps[s] > 0).sort((x, y) => (b.stats[y] | 0) - (b.stats[x] | 0))[0];
   if (!main || !(b.stats[main] > 0) || (b.stats[main] | 0) < caps[main]) return null;
-  return h('p', { class: 'muted small cap-note' }, `${STAT_LABELS[main]} is at its cap (${caps[main]}), so new points go to other stats and gain less. This is often when farming starts to beat levelling.`);
+  return h('p', { class: 'muted small cap-note' }, `${STAT_LABELS[main]} is at its cap (${caps[main]}) `, info(`${STAT_LABELS[main]} is at its cap`, 'New points go to other stats and gain less.', 'This is often when farming starts to beat levelling.'));
 }
 
 /** "+0.20%" / "+7": whole numbers bare, anything else to 2 places. */
@@ -549,7 +560,7 @@ function buildCard(a, b) {
       h('h2', {}, b.name),
       left !== 0 ? h('span', { class: 'chip ' + (left > 0 ? 'chip-accent' : 'chip-bad') },
         left > 0 ? `${left} point${left > 1 ? 's' : ''} to place` : `${-left} over budget`) : null],
-    h('label', { class: 'priority' }, h('span', {}, 'Priority:'),
+    h('label', { class: 'priority' }, h('span', {}, 'Priority'),
       h('select', { onchange: (e) => change(`${b.name}: priority ${GOALS[e.target.value].label}`,
         (d) => { d.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
       goalOptions(a, b.goal))),
@@ -557,8 +568,9 @@ function buildCard(a, b) {
       h('input', { type: 'checkbox', checked: !b[k], onchange: (e) => change(`${b.name}: ${l} ${e.target.checked ? 'on' : 'off'}`,
         (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l)),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: taps(b), onchange: (e) => change(`${b.name}: tapping crosshairs ${e.target.checked ? 'on' : 'off'}`,
-        (d) => { d.builds.find((x) => x.id === b.id).tap = e.target.checked; }, { quiet: true }) }), 'Tapping crosshairs')),
-    needsOptimize(a, b) ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up since this split was optimized. Tap Optimize below to check it.'),
+        (d) => { d.builds.find((x) => x.id === b.id).tap = e.target.checked; }, { quiet: true }) }), 'Tapping crosshairs',
+        info('Tapping crosshairs', 'Turn this on if you tap crosshairs while running this build.', 'It changes the build’s rates, the optimizer, Upgrades and the Plan.', 'Your tapping rate is on the Crosshairs tab.'))),
+    needsOptimize(a, b) ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up: optimize this build again.'),
       h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.map((s) => STAT_LABELS[s] || s).join(', ')}`) : null,
     capNote(a, b, caps),
@@ -569,10 +581,10 @@ function buildCard(a, b) {
         `${e.name} ${effNum(e.per, e.pct)} `, h('span', { class: 'muted' }, `(${effNum(e.total, e.pct)})`))))))),
     ratesEl,
     optimizePanel(a, b),
-    h('div', { class: 'btn-row' },
-      h('button', { class: 'small-btn', disabled: !canOptimize(a, b) || jobActive(b.id),
+    h('button', { class: 'hero-btn', disabled: !canOptimize(a, b) || jobActive(b.id),
         title: 'Search nearby stat splits for a better one for this priority',
         onclick: () => queueOptimize([b.id]) }, 'Optimize'),
+    h('div', { class: 'btn-row' },
       h('button', { class: 'secondary small-btn', onclick: () => {
         const name = prompt('Rename build', b.name);
         if (name && name.trim()) change(`Renamed to ${name.trim()}`, (d) => { d.builds.find((x) => x.id === b.id).name = name.trim(); });
@@ -619,24 +631,28 @@ function fillRates(b, el) {
   if (r) ui.lastShown.set(b.id, r);
   const goal = b.goal;
   const row = (label, value, unit, range, hl) => h('tr', { class: hl ? 'hl' : '' },
-    h('td', {}, label), h('td', { class: 'num' }, value), h('td', { class: 'unit' }, unit || ''),
+    h('td', {}, label), h('td', { class: 'num' }, value, unit ? h('span', { class: 'unit' }, ` ${unit}`) : null),
     h('td', { class: 'num muted' }, range ? `±${range}` : ''));
+  const group = (text) => h('tr', { class: 'group' }, h('th', { colSpan: 3 }, text));
   // Per 1,000 sec: Exp from per second, fragments from per hour.
-  const k = (q, per) => [q.value > 0 && q.value * per < 0.005 ? '<0.01' : fmt(q.value * per, 2), 'per 1,000 sec', relRange(q.half95, q.value)];
+  const k = (q, per) => [q.value > 0 && q.value * per < 0.005 ? '<0.01' : fmt(q.value * per, 2), '', relRange(q.half95, q.value)];
   const nl = show.nextLevel;
   const lvRange = nl.need > 0 && Number.isFinite(nl.high) ? relRange((nl.high - nl.low) / 2, nl.seconds) : null;
   put(el,
     r ? null : h('p', { class: 'muted tiny' }, 'Updating…'),
     h('table', { class: 'rates-table' }, h('tbody', {},
-      row('Exp', ...k(show.xp, 1000), goal === 'exp'),
+      group(['Per 1,000 sec ', info('Reading the rates', 'These are banked seconds.', '± is the 95% range: how far off the simulation could be.', 'The bold row is this build’s priority.')]),
+      row(typeName('xp'), ...k(show.xp, 1000), goal === 'exp'),
+      shownFrags(a).map((x) => row(typeName(x, `${CURRENCY_LABELS[x]} Fragment Gain`), ...k(show[x], 1000 / 3600), goal === x)),
+      group('Next level and stage'),
       row('Time to Next Level', nl.need > 0 ? fmt(nl.seconds) : 'ready', nl.need > 0 ? 'sec' : '', lvRange, goal === 'exp'),
-      shownFrags(a).map((x) => row(`${CURRENCY_LABELS[x]} Fragment Gain`, ...k(show[x], 1000 / 3600), goal === x)),
-      row('Average Run', fmt(show.runSeconds, 1), 'sec', null),
-      row('Highest Stage', fmt(show.avgFloor, 2), 'average', null),
-      row('Chance to Push Next Stage', pct(show.reach.value, 2), `stage ${show.reach.floor}`,
-        show.reach.value > 0 ? `${fmt(show.reach.half95 * 100, 2)} pts` : null, goal === 'floor'))),
-    taps(b) ? h('p', { class: 'muted small tap-note' }, `Includes tapping about ${fmt(tapsPerRun(a, show))} crosshairs per run. `,
-      r ? h('button', { class: 'link small', onclick: () => addCount(b) }, 'Add a count from my runs') : null) : null,
+      row(`Chance to Push Stage ${show.reach.floor}`, pct(show.reach.value, 2), '',
+        show.reach.value > 0 ? `${fmt(show.reach.half95 * 100, 2)} pts` : null, goal === 'floor'),
+      group('Average run'),
+      row('Length', fmt(show.runSeconds, 1), 'sec', null),
+      row('Highest Stage', fmt(show.avgFloor, 2), '', null))),
+    taps(b) ? h('p', { class: 'muted small tap-note' }, `Tapping about ${fmt(tapsPerRun(a, show))} crosshairs per run `,
+      r ? h('button', { class: 'link small', onclick: () => addCount(b) }, 'Add a count') : null) : null,
     tapPanel(a, b));
 }
 
@@ -663,7 +679,7 @@ async function addCount(first = null) {
   const tapped = field('Tapped'), missed = field('Missed', 'if you counted'), runs = field('Runs'), time = field('Or banked sec used');
   const num = (el) => { const x = parseInt(el.querySelector('input').value, 10); return Number.isFinite(x) && x >= 0 ? x : null; };
   const ok = await dialog('Add a crosshair count', h('div', {},
-    h('p', { class: 'small' }, 'Watch a few whole runs and count the crosshairs you tap, and the ones you miss because the block breaks first. It’s added to your earlier counts, so your rate gets more accurate.'),
+    h('p', { class: 'small' }, 'Count over a few whole runs. A miss is one whose block breaks first.'),
     h('label', { class: 'field' }, h('span', {}, 'Build'), build),
     h('div', { class: 'grid2' }, tapped, missed, runs, time)),
   [{ label: 'Cancel', value: '' }, { label: 'Add', value: 'ok', primary: true }]);
@@ -683,25 +699,25 @@ function crosshairsTab() {
   const row = (label, value, note) => h('div', { class: 'rate' }, h('span', {}, label), h('span', { class: 'num' }, value, note ? h('span', { class: 'muted tiny' }, ` ${note}`) : null));
   const one = (x) => fmt(x, x < 10 ? 1 : 0);
   return [
-    h('section', { class: 'card' }, h('h2', {}, 'Your crosshairs'),
-      r.n || w ? null : h('p', { class: 'muted small' }, 'No counts yet. Add one here, or enter crosshairs when you check in on a plan. Each one makes your rate more accurate.'),
+    h('section', { class: 'card' }, h('h2', {}, 'Your Crosshairs ', info('Your crosshairs', 'Add counts here, or enter taps when you check in on a plan.', 'Counting misses too shows how often crosshairs appear.', 'The ranges narrow as you add counts.')),
+      r.n || w ? null : h('p', { class: 'muted small' }, 'No counts yet.'),
       row('One appears every', w ? `${one(w.every)} sec` : '–', w ? `(${one(w.low)} to ${Number.isFinite(w.high) ? one(w.high) : '?'})` : 'needs a count with misses'),
       row('You hit', w ? pct(w.hit, 0) : '–', w ? `±${fmt(w.hitHalf * 100)}` : null),
       row('You tap, per 1,000 sec', r.tapped ? fmt(r.tapped / r.seconds * 1000) : '–', r.half ? `±${fmt(Math.min(1, r.half) * 100)}%` : null),
       r.n ? h('p', { class: 'muted tiny' }, `From ${fmt(r.seconds)} sec of watching, ${r.n} count${r.n > 1 ? 's' : ''}.`) : null,
       h('button', { onclick: () => addCount() }, 'Add a count')),
-    h('section', { class: 'card' }, h('h2', {}, 'In the simulations'),
+    h('section', { class: 'card' }, h('h2', {}, 'In the Simulations ', info('In the simulations', `There’s always one crosshair every ${CROSSHAIR_SECONDS} sec, which is a rough estimate.`, 'Your counts set how many of them you tap.')),
       h('label', { class: 'choice' }, h('input', { type: 'checkbox', checked: mine, disabled: r.share == null,
         onchange: (e) => changeCounts(e.target.checked ? 'Using your crosshair rate' : 'Using the default crosshair rate', (dd) => { dd.settings.tapMine = e.target.checked; }, { quiet: true }) }),
       h('span', {}, 'Use my rate for builds with Tapping crosshairs on')),
-      h('p', { class: 'small' }, `Now: you tap about ${fmt(tapShare(d.account) / CROSSHAIR_SECONDS * 1000)} crosshairs per 1,000 sec${r.share == null || !mine ? ' (the default)' : ''}.`),
-      r.raw > 1 ? h('p', { class: 'warn small' }, `You tap more than the simulation has (one every ${CROSSHAIR_SECONDS} sec), so it counts as tapping all of them. Real gains from tapping may be higher.`) : null,
-      h('p', { class: 'muted tiny' }, `The engine always has one crosshair every ${CROSSHAIR_SECONDS} sec. What decides your gains is how many you tap, so that’s what your counts change.`)),
+      h('div', { class: 'rate' }, h('span', {}, r.share == null || !mine ? 'Tapped per 1,000 sec (default)' : 'Tapped per 1,000 sec'), h('span', { class: 'num' }, fmt(tapShare(d.account) / CROSSHAIR_SECONDS * 1000))),
+      r.raw > 1 ? h('p', { class: 'warn small' }, `You tap more than the simulation has (one every ${CROSSHAIR_SECONDS} sec), so it counts as tapping all of them.`) : null,
+      ),
     h('section', { class: 'card' }, h('h2', {}, 'Counts'),
       counts.length ? counts.slice().reverse().map((c) => h('div', { class: 'log-entry' },
         h('div', { class: 'row' }, h('strong', {}, `${fmt(c.tapped)} tapped${c.missed != null ? `, ${fmt(c.missed)} missed` : ''}`),
           c.whole ? null : h('span', { class: 'chip chip-muted' }, 'not in your rate')),
-        h('p', { class: 'muted tiny' }, [c.date, c.source === 'checkin' ? 'plan check-in' : c.runs ? `${fmt(c.runs)} run${c.runs > 1 ? 's' : ''}` : 'counted by time', c.build, secs(c.seconds)].filter(Boolean).join(' · ')),
+        bullets([c.date, c.source === 'checkin' ? 'Plan check-in' : c.runs ? `${fmt(c.runs)} run${c.runs > 1 ? 's' : ''}` : 'Counted by time', c.build, secs(c.seconds)], 'cols muted small'),
         h('button', { class: 'secondary small-btn danger', onclick: () => changeCounts('Deleted a crosshair count', (dd) => { dd.crosshairs = dd.crosshairs.filter((x) => x.id !== c.id); }) }, 'Delete')))
         : h('p', { class: 'muted' }, 'No counts yet.')),
   ];
@@ -749,9 +765,9 @@ function fillTapCmp(el, a, x) {
   const rate = (label, k) => row(label, fmt(x[k].base * 1000, 2), fmt(x[k].cand * 1000, 2), x[k].rel, x[k].relHalf95, (v) => `${fmt(v * 100, 1)}%`);
   put(el, h('table', { class: 'cmp-table' },
     h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'No tapping'), h('th', { class: 'num' }, 'Tapping'), h('th', { class: 'num' }, 'Change'))),
-    h('tbody', {}, rate('Exp', 'xp'), shownFrags(a).map((k) => rate(CURRENCY_LABELS[k], k)),
+    h('tbody', {}, rate(typeName('xp'), 'xp'), shownFrags(a).map((k) => rate(typeName(k), k)),
       row(`Stage ${(a.current_max_floor | 0) + 1} chance`, pct(x.reach.base, 2), pct(x.reach.cand, 2), x.reach.diff, x.reach.half95, (v) => `${fmt(v * 100, 2)} pts`))),
-  h('p', { class: 'muted tiny' }, `Exp and fragments per 1,000 sec, stage chance per run. Assumes you hit ${fmt(tapShare(a) * 100)}% of crosshairs. How often they appear is a rough estimate, so treat this as a guide.`));
+  h('p', { class: 'muted small center' }, `If you hit ${fmt(tapShare(a) * 100)}% of crosshairs`));
 }
 
 let ratesBusy = false;
@@ -876,15 +892,11 @@ function placed(row, b) {
 const FX_LABEL = { xp: 'Exp', ...Object.fromEntries(FRAG_KEYS.map((k) => [k, CURRENCY_LABELS[k]])) };
 const pct2 = (v) => `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 2)}%`;
 
-/** "+x% EXP · +y% Common · …" for a timeline step, coloured the same way. */
-function fxLine(fx, goal) {
+/** ["x% Exp", "y% Common", …] for a timeline step, coloured the same way. */
+function fxItems(fx, goal) {
   // Epic and rarer only where the change is clear (or it's the build's priority): a line, not a table.
   const keys = Object.keys(FX_LABEL).filter((k) => fx[k] && (['xp', 'com', 'rare', goal].includes(k) || fx[k].clear));
-  return keys.flatMap((k, i) => {
-    const f = fx[k];
-    const span = h('span', { class: !f.clear ? '' : f.gain > 0 ? 'good' : 'bad' }, `${pct2(f.gain)} ${FX_LABEL[k]}`);
-    return i ? [' · ', span] : [span];
-  });
+  return keys.map((k) => h('span', { class: !fx[k].clear ? '' : fx[k].gain > 0 ? 'good' : 'bad' }, `${pct2(fx[k].gain)} ${FX_LABEL[k]}`));
 }
 
 /** A round "per N" unit for a list of costs, so value-per-unit numbers are readable. */
@@ -929,7 +941,7 @@ function rankTable(b, rows, c, ctx) {
 
   const head = h('tr', {}, h('th', {}, isStat ? 'Stat' : 'Upgrade'),
     isStat ? null : h('th', { class: 'num' }, 'Cost'),
-    fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, FX_LABEL[k])),
+    fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, typeName(k))),
     metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord) : null,
     isStat ? null : h('th', { class: 'num goal value' }, metric.type === 'reach' ? 'Stage' : goalWord, h('br'), `/${fmt(unit)}`));
 
@@ -945,11 +957,11 @@ function rankTable(b, rows, c, ctx) {
   metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : r.clearLoss ? 'bad' : 'muted'}` }, pctText(r.gain)) : null,
   isStat ? null : valueCell(r)));
 
-  return foldSub(`rank-${c}-${b.id}`, 'rt', [h('h3', {}, b.name), h('span', { class: 'muted tiny' }, GOALS[b.goal].label)],
+  return foldSub(`rank-${c}-${b.id}`, 'rt', [h('h3', {}, b.name), h('span', { class: 'muted small' }, GOALS[b.goal].label)],
     h('div', { class: 'table-wrap' }, h('table', { class: 'rank-table' }, h('thead', {}, head), h('tbody', {}, body))),
-    rows.length > 5 ? h('div', { class: 'rt-foot tiny muted' }, h('button', { class: 'link tiny', onclick: () => {
+    rows.length > 5 ? h('div', { class: 'rt-foot muted' }, h('button', { class: 'link', onclick: () => {
       const k = `${b.id}:${c}`; rank.all.has(k) ? rank.all.delete(k) : rank.all.add(k); render();
-    } }, showAll ? 'Top 5' : `All ${rows.length}`)) : null);
+    } }, showAll ? 'Show top 5' : `Show all ${rows.length}`)) : null);
 }
 const pctText = (v) => (Math.abs(v) < 0.00005 ? '0' : `${v < 0 ? '−' : ''}${fmt(Math.abs(v) * 100, 2)}`);
 /** A per-second change shown per 1,000 sec, to 2 places; under 0.01 shows as <0.01. */
@@ -975,15 +987,15 @@ async function rankDetail(r, b, ctx, { unit, cur, best }) {
   const look = (r.lookahead || []).filter((x) => x.clearGain && x.perCost > Math.max(0, r.perCost)
     && x.perCost >= (best ? best.perCost : 0) / 4);
   const body = h('div', {},
-    h('p', { class: 'small' }, isStat ? '1 stat point' : `${cost(r.cost)} · ${wait === 0 ? 'affordable now'
-      : Number.isFinite(wait) ? `affordable in ${secs(wait)} on ${b.name}` : 'not affordable yet'}`),
+    bullets(isStat ? ['1 stat point'] : [cost(r.cost), wait === 0 ? 'Affordable now'
+      : Number.isFinite(wait) ? `Affordable in ${secs(wait)} on ${b.name}` : 'Not affordable yet']),
     h('table', { class: 'rank-table detail' },
       h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Change'), h('th', { class: 'num' }, 'Range'), h('th', { class: 'num' }, 'Per 1,000 sec'))),
       h('tbody', {}, keys.map((k) => line(k === 'xp' ? 'Exp' : `${FX_LABEL[k]} Fragments`, r.fx[k])))),
     isStat ? null : h('p', { class: 'small' }, `${metric.label} per ${fmt(unit)} ${cur}: `,
       h('strong', {}, metric.type === 'reach' ? `${fmt(r.perCost * unit * 100, 2)} pts` : pct2(r.perCost * unit)),
       r === best ? ' (best value for this build)' : ''),
-    r.locked ? h('p', { class: 'warn small' }, `Locked until max stage ${r.locked}. Shown so you can see what pushing there would open.`) : null,
+    r.locked ? h('p', { class: 'warn small' }, `Locked until max stage ${r.locked}.`) : null,
     r.status === 'stopped' ? h('p', { class: 'muted small' }, 'Negligible: too small to matter next to the best option.')
       : r.status === 'unclear' ? h('p', { class: 'muted small' }, `Unclear: can’t be told apart from no change for ${metric.label} within the run limit.`) : null,
     look.map((x) => h('p', { class: 'small' }, `+${x.levels} levels (to ${x.to}) is better value: ${gainText(x, metric)} ${metric.label} for ${cost(x.cost)}.`)));
@@ -1008,46 +1020,34 @@ function rankTab() {
   const stale = rank.key !== key;
 
   const head = h('section', { class: 'card' },
-    h('p', { class: 'small' }, 'Each build is ranked on its own priority (set on the Builds tab). The other columns show what the same purchase does to your other rates.'),
-    h('div', { class: 'grid4 holdings' }, holdingFields(a)),
+    holdingFields(a),
     h('div', { class: 'seg', role: 'group', 'aria-label': 'Show gains as' },
       [['pct', '% gain'], ['abs', 'Amount gained']].map(([m, l]) => h('button', {
         type: 'button', class: rank.mode === m ? 'on' : '', 'aria-pressed': rank.mode === m ? 'true' : 'false',
         onclick: () => { rank.mode = m; render(); } }, l))),
-    h('p', { class: 'muted tiny' }, rank.mode === 'abs' ? 'Change in each rate per 1,000 sec.' : '% change in each rate.', h('br'),
-      'Rows are sorted by the last column: the priority gained per unit spent.', h('br'), 'Tap a row to buy or see more.'),
-    h('div', { class: 'rt-foot tiny muted' }, h('span', { class: 'key best' }, 'best value'),
-      h('span', { class: 'key buy' }, 'best you can afford now'), h('span', { class: 'key both' }, 'best value, affordable now'),
-      h('span', {}, h('span', { class: 'chip chip-muted' }, 'Stage N'), ' unlocks at that max stage')),
-    h('p', { class: 'muted tiny', id: 'rank-status' },
-      rank.error ? `Simulation failed: ${rank.error}` : stale ? (rank.progress || 'Simulating…')
-        : 'Up to date · each option compared on the same runs as your build'));
+    h('div', { class: 'keys' }, h('span', { class: 'key best' }, 'Best value'),
+      h('span', { class: 'key buy' }, 'Best you can afford'), h('span', { class: 'key both' }, 'Both: buy it'),
+      info('Reading the tables', 'Rows are sorted by the last column: how much of the build’s priority you gain per fragment spent.', 'Amount gained is per 1,000 sec.',
+        'Green or red numbers are clear changes. Grey ones could be luck.', 'A Stage tag means it’s locked until that max stage.', 'Tap a row for more detail or to buy it.')),
+    // Empty when there's nothing to say; runRank writes its progress here.
+    h('p', { class: 'muted small center', id: 'rank-status' },
+      rank.error ? `Simulation failed: ${rank.error}` : stale ? (rank.progress || 'Simulating…') : ''));
 
   if (!results || !builds.every((b) => results[b.id])) return [head, h('p', { class: 'muted center' }, 'Simulating…')];
   const groupsBy = Object.fromEntries(builds.map((b) => [b.id, byCurrency(results[b.id].rows)]));
   const anyPoint = builds.some((b) => results[b.id].unassigned > 0);
   const cards = CURRENCY_ORDER.filter((c) => builds.some((b) => groupsBy[b.id].has(c))).map((c) => {
     const isStat = c === 'stat';
-    const title = isStat ? 'Stat Points' : c === 'gems' ? 'Gem upgrades' : `${CURRENCY_LABELS[c]} upgrades`;
-    const have = isStat ? (anyPoint ? 'points to place' : 'value of your next point')
-      : `you have ${c === 'gems' ? fmt(a.holdings[c] || 0) : fmt(a.holdings[c] || 0, 2)}`;
+    const title = isStat ? 'Stat Points' : c === 'gems' ? typeName(c, 'Gem Upgrades') : typeName(c, `${CURRENCY_LABELS[c]} Upgrades`);
+    const have = isStat ? (anyPoint ? 'points to place' : 'next point')
+      : c === 'gems' ? fmt(a.holdings[c] || 0) : held(a.holdings[c]);
     return foldCard(`rank-${c}`, stale ? 'stale' : '',
-      [h('h2', {}, title), h('span', { class: 'muted small' }, have)],
+      [h('h2', {}, title), h('span', { class: 'have' }, have)],
       builds.filter((b) => groupsBy[b.id].has(c)).map((b) => rankTable(b, groupsBy[b.id].get(c), c,
         { a, res: results[b.id], rates: stale ? null : rank.rates, stale })));
   });
   return [head,
-    stale ? h('p', { class: 'muted small center' }, 'Updating… (showing the last results)') : null,
-    ...cards,
-    details('rank-help', 'How to read this',
-      h('p', { class: 'small' }, 'Each row is one more level (or one stat point). The numbers are the change in each rate compared with your build now: as a %, or (Amount gained) as the extra Exp or fragments per 1,000 sec. Green or red means it’s clear of the noise; grey means it isn’t. Tap a row for its 95% ranges. Every option runs on the same simulated runs as your build, so luck cancels out.'),
-      h('p', { class: 'small' }, 'On a Stage push build, the Stage column is how many percentage points the option adds to your chance of reaching that stage on a run.'),
-      h('p', { class: 'small' }, 'Rows are sorted by the last column: the build’s priority gained per 100 (or 10, or 1) fragments spent. So a cheap upgrade with a small gain can rank above an expensive one with a bigger gain. It’s better value for the fragments.'),
-      h('p', { class: 'small' }, 'Highlights: blue is the best value for the fragments, whether or not you can afford it yet. Green is the best value among what you can afford right now (a fallback, not a recommendation over saving for the blue one). Gold means the best value is affordable now: buy that one. Grey costs are more than you have.'),
-      h('p', { class: 'small' }, '“Unclear” means it couldn’t be told apart from no change within the run limit. “Negligible” means it’s too small to matter next to the best option in that currency.'),
-      h('p', { class: 'small' }, 'An upgrade can lower one rate while raising another. For example, one that makes runs last longer and go deeper can earn more Rare but less Common per second.'),
-      h('p', { class: 'small' }, 'Where +1 isn’t a clear gain, +2 and +3 levels are checked too (some upgrades, like Flat Damage, only pay off at a breakpoint). Tap the row to see them.'),
-      h('p', { class: 'small' }, 'After buying in game, tap the row, then Bought: it raises the level and takes the cost out of your fragments. To change a level without touching your fragments, use the Account tab. Undo is in the message at the bottom.'))];
+    ...cards];
 }
 
 // ---- Plan: next target -----------------------------------------------------------------------
@@ -1110,9 +1110,9 @@ function levelledUp(step, b) {
 }
 
 const craftTitle = (s) => `Craft ${s.n} ${CURRENCY_LABELS[s.idol]} idol${s.n > 1 ? 's' : ''}`;
-/** "25.30 Rare · each craft is 1 in 3 for Minos" */
-const craftNote = (s) => `${cost(s.cost)} · ` + (s.odds.of ? (s.odds.names.length >= s.odds.of ? `${s.n > 1 ? 'each craft counts' : 'counts'} towards your goal`
-  : `${s.n > 1 ? 'each craft is ' : ''}${s.odds.names.length} in ${s.odds.of} for ${s.odds.names.join(' or ')}`) : `towards unlocking ${s.odds.unlocks.join(' and ')}`);
+/** ["Cost: 25.30 Rare", "each craft is 1 in 3 for Minos"] */
+const craftNote = (s) => [h('b', {}, `Cost: ${cost(s.cost)}`), s.odds.of ? s.odds.names.length >= s.odds.of ? `${s.n > 1 ? 'each craft counts' : 'counts'} towards your goal`
+  : `${s.n > 1 ? 'each craft is ' : ''}${s.odds.names.length} in ${s.odds.of} for ${s.odds.names.join(' or ')}` : `towards unlocking ${s.odds.unlocks.join(' and ')}`];
 
 /** A path to an idol goal with its crafts added to the steps; any other path as it is. */
 function craftPlan(account, p, saving) {
@@ -1130,32 +1130,32 @@ function stepRow(s, a, b) {
   if (s.type === 'switch') {
     return h('div', { class: 'step-row switch' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Switch to ${s.build}`),
-        h('div', { class: 'muted tiny' }, `Respec from ${s.from} (free)${b ? ` · ${splitText(b.stats)}` : ''}`)), h('span'));
+        bullets([`Respec from ${s.from} (free)`, ...(b ? splitItems(b.stats) : [])], 'fx')), h('span'));
   }
   if (s.type === 'point') {
     return h('div', { class: 'step-row' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Place a point in ${STAT_LABELS[s.stat]}`),
-        h('div', { class: 'muted tiny' }, `${b ? b.name : ''} has a point to place · `, s.fx ? fxLine(s.fx, b && b.goal) : gainText(s, m))),
+        bullets(s.fx ? fxItems(s.fx, b && b.goal) : [gainText(s, m)], 'fx')),
       b && unassigned(a, b) > 0 ? h('button', { class: 'secondary small-btn', onclick: () => placed({ stat: s.stat }, b) }, 'Placed') : h('span'));
   }
   if (s.type === 'level') {
     return h('div', { class: 'step-row' }, when,
       h('div', { class: 'step-what' }, h('strong', {}, `Level ${s.level}`),
-        h('div', { class: 'muted tiny' }, s.stat ? [`New point in ${STAT_LABELS[s.stat]} · `, s.fx ? fxLine(s.fx, b && b.goal) : gainText(s, m)] : 'No stat has room')),
+        bullets(s.stat ? [h('b', {}, `+1 ${STAT_LABELS[s.stat]}`), ...(s.fx ? fxItems(s.fx, b && b.goal) : [gainText(s, m)])] : ['No stat has room'], 'fx')),
       a.arch_level < s.level
         ? h('button', { class: 'secondary small-btn', disabled: a.arch_level !== s.level - 1, onclick: () => levelledUp(s, b) }, 'Levelled up')
-        : h('span', { class: 'muted tiny' }, '✓ done'));
+        : h('span', { class: 'done-tick' }, '✓ Done'));
   }
   if (s.type === 'craft') {
     return h('div', { class: 'step-row' }, when,
-      h('div', { class: 'step-what' }, h('strong', {}, craftTitle(s)), h('div', { class: 'muted tiny' }, craftNote(s))), h('span'));
+      h('div', { class: 'step-what' }, h('strong', {}, craftTitle(s)), bullets(craftNote(s), 'fx')), h('span'));
   }
   const done = (a.upgrade_levels[s.id] | 0) >= s.to;
   const ready = (a.upgrade_levels[s.id] | 0) === s.from;
   return h('div', { class: 'step-row' + (done ? ' done' : '') }, when,
     h('div', { class: 'step-what' }, h('strong', {}, nameEl(s.id), ` ${s.from}→${s.to}`),
-      h('div', { class: 'muted tiny' }, `${cost(s.cost)} · `, s.fx ? fxLine(s.fx, b && b.goal) : `${gainText(s, m)} ${m.label}`)),
-    done ? h('span', { class: 'muted tiny' }, '✓ bought')
+      bullets([h('b', {}, `Cost: ${cost(s.cost)}`), ...(s.fx ? fxItems(s.fx, b && b.goal) : [`${gainText(s, m)} ${m.label}`])], 'fx')),
+    done ? h('span', { class: 'done-tick' }, '✓ Bought')
       : h('button', { class: 'secondary small-btn', disabled: !ready, onclick: () => bought(s) }, 'Bought'));
 }
 
@@ -1199,7 +1199,7 @@ function targetText(a, r, res) {
     return { title: `Level ${t.level}${t.stat ? ` (+1 ${STAT_LABELS[t.stat]})` : ''}`,
       when: t.at > pathEnd(r) + 1 ? `About ${secs(t.at)} away on this path, so it comes after your bank ends.` : `At about ${secs(t.at)}.` };
   }
-  return { title: `${upgradeLabel(t.id)} ${t.from}→${t.to}`, when: `Affordable at about ${secs(t.at)}.` };
+  return { title: `${upgradeLabel(t.id)} ${t.from}→${t.to}`, when: t.at < 1 ? 'Affordable now' : `Affordable at about ${secs(t.at)}` };
 }
 
 /** Why this path, in a few short lines. */
@@ -1249,9 +1249,8 @@ function idolLines(a, frags) {
     const names = shownIdols(a, r.type).filter((i) => r.per[i.id] >= 0.05)
       .map((i) => `${idolNum(r.per[i.id])} ${i.name}`);
     const un = r.unlocks.map((u) => `${u.name} unlocks after ${u.after}`);
-    return h('li', {}, `${fmt(r.crafts)} ${CURRENCY_LABELS[r.type]} idol${r.crafts > 1 ? 's' : ''} (${names.join(', ')})`,
-      un.length ? h('span', { class: 'muted' }, ` · ${un.join(', ')}`) : null,
-      r.wasted > 0.05 ? h('span', { class: 'muted' }, ` · ${idolNum(r.wasted)} with nothing left to craft`) : null);
+    return h('li', {}, h('strong', {}, typeName(r.type, `${fmt(r.crafts)} ${CURRENCY_LABELS[r.type]} idol${r.crafts > 1 ? 's' : ''}`)),
+      bullets([...names, ...un, r.wasted > 0.05 ? `${idolNum(r.wasted)} with nothing left to craft` : null], 'cols'));
   });
 }
 
@@ -1259,25 +1258,25 @@ function idolLines(a, frags) {
 function idolBlurb(r) {
   const a = D().account;
   return details('plan-idols', 'Potential craftable idols',
-    h('div', { class: 'why small idol-blurb' },
-      h('p', {}, r.toGoal ? `Everything crafted by the end of this path (${pathName(r)}):` : `Crafting with what you’d have at the end of this path (${pathName(r)}):`),
-      h('ul', {}, idolLines(a, r.plan.end.holdings)),
-      h('p', { class: 'muted tiny' }, 'Expected counts: each craft is a random pick from that type’s pool. Includes the fragments you hold now.')));
+    h('p', { class: 'muted small' }, `On average, by the end of ${pathName(r)}`),
+    h('ul', { class: 'bul' }, idolLines(a, r.plan.end.holdings)));
 }
 
 /** The idol goal on the Plan tab: the fragments it needs. */
 function idolGoalCard(a) {
   const goals = idolGoals(a);
   if (!goals.length) return null;
-  return foldCard('plan-goal', '', h('h2', {}, 'Idol goal'), h('ul', { class: 'small' }, goals.map((g) => {
+  return foldCard('plan-goal', '', h('h2', {}, 'Idol Goal'), goals.map((g) => {
     const label = CURRENCY_LABELS[g.type], have = a.holdings[g.type] || 0;
     const wanted = shownIdols(a, g.type).filter((i) => ((a.idol_goals || {})[i.id] | 0) > idolCount(a, i))
       .map((i) => `${i.name} ${idolCount(a, i)}→${Math.min(i.cap, a.idol_goals[i.id])}`);
-    return h('li', {}, h('strong', {}, `${label}: `), wanted.join(', '),
-      g.avg > 0 ? ` · about ${fmt(g.avg, 1)} ${label} (90%: ${fmt(g.p90, 1)}), ${fmt(g.crafts)} crafts · you have ${fmt(have, 2)}` : '',
-      g.blocked.map((b) => h('span', { class: 'warn-text' }, ` · ${b.name}: ${b.why} first`)),
-      g.avg > 0 ? h('div', { class: 'muted tiny' }, `Craft as you go: the next ${label} craft costs ${fmt(craftCost(craftedFrom(typeCost(a, g.type))), 2)}.`) : null);
-  })), h('p', { class: 'muted tiny' }, 'Average fragments (crafts are random picks from the pool), with the 90% case. Idol Tokens aren’t counted.'));
+    return h('div', { class: 'goal-block' }, h('h3', {}, wanted.join(', '), ' ', typeName(g.type, `(${label})`)),
+      bullets([g.avg > 0 ? [h('b', {}, `About ${fmt(g.avg, 1)} ${label}`), ` for ${fmt(g.crafts)} crafts`] : null,
+        g.avg > 0 ? `${fmt(g.p90, 1)} ${label} or less, 90% of the time` : null,
+        g.avg > 0 ? `You have ${held(have)}` : null,
+        g.avg > 0 ? `Next craft costs ${fmt(craftCost(craftedFrom(typeCost(a, g.type))), 2)}` : null,
+        ...g.blocked.map((b) => h('span', { class: 'warn-text' }, `${b.name}: ${b.why} first`))]));
+  }));
 }
 
 /** A warning when an upgrade the next max stage unlocks would beat what the build can buy now. */
@@ -1286,14 +1285,16 @@ function lockedNote(o) {
   if (!peek.length) return null;
   const stage = peek[0].locked;
   return h('div', { class: 'warn small' },
-    h('p', {}, h('strong', {}, `Locked by max stage: the best ${peek.map((r) => CURRENCY_LABELS[r.cost.currency]).join(' and ')} upgrade unlocks at stage ${stage}`)),
-    h('ul', {}, peek.map((r) => h('li', {}, nameEl(r.id), ` ${r.from}→${r.to} for ${cost(r.cost)}: `, fxLine(r.fx, b.goal)))),
-    h('p', { class: 'tiny' }, `It’s better value than anything that currency can buy now, so pushing to stage ${stage} is worth considering. The plan leaves it out.`));
+    h('p', {}, h('strong', {}, `Better value opens at stage ${stage} `), info(`Stage ${stage} upgrades`, 'These beat anything the same fragments can buy now.', `Pushing to stage ${stage} is worth considering.`, 'The plan itself leaves them out.')),
+    peek.map((r) => h('div', { class: 'peek' }, h('strong', {}, nameEl(r.id), ` ${r.from}→${r.to}`),
+      bullets([h('b', {}, `Cost: ${cost(r.cost)}`), ...fxItems(r.fx, b.goal)], 'fx'))));
 }
 
-/** " Legendary counts from stage 17, …": ticked fragments nothing can be bought with yet. */
-const waiting = (a, keys) => keys.filter((k) => k !== 'floor').map((k) => [k, upgradesFrom(a, k)]).filter(([, at]) => at)
-  .map(([k, at]) => ` ${CURRENCY_LABELS[k]} counts for nothing until ${at}, when the first upgrade that costs it opens.`).join('');
+/** What each ticked fragment counts for, as a list: "Common 12%", "Legendary 0% (from stage 17)". */
+const weightItems = (a, res) => res.keys.filter((k) => k !== 'floor').map((k) => {
+  const at = upgradesFrom(a, k);
+  return [typeName(k), ` ${fmt(res.weights[k] * 100)}%`, at ? ` (from ${at})` : ''];
+});
 
 /** The best few paths side by side. Tap one to see its timeline. */
 function pathTable(res, chosen) {
@@ -1301,12 +1302,11 @@ function pathTable(res, chosen) {
   const best = res.paths[0];
   const show = toGoal ? res.paths.slice(0, 5) : res.paths.slice();
   if (!show.includes(chosen)) show.push(chosen);
-  const short = { ...CURRENCY_LABELS, floor: 'Stage' };
   const rare = (k) => (res.tooRare || []).includes(k);
   const goalIn = (r) => (Number.isFinite(r.goalAt.avg) ? secs(r.goalAt.avg) : 'not earned');
   return h('div', { class: 'table-wrap' }, h('table', { class: 'cmp-table path-table' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', {}, toGoal ? 'Idol goal in' : 'Overall'),
-      res.keys.map((k) => h('th', {}, short[k])), h('th', {}, toGoal ? 'Level' : `Level ${res.level} in`),
+      res.keys.map((k) => h('th', {}, typeName(k))), h('th', {}, toGoal ? 'Level' : `Level ${res.level} in`),
       goal && !toGoal ? h('th', {}, 'Idol goal in') : null)),
     h('tbody', {}, show.map((r) => h('tr', { class: (r === best ? 'best ' : '') + (r === chosen ? 'chosen' : ''),
       onclick: () => { planState.chosen = r.id; render(); } },
@@ -1323,13 +1323,13 @@ function pathTable(res, chosen) {
 function marginNote(res) {
   const [best, ...rest] = res.paths;
   if (res.aim === 'goal' || !rest.some((r) => r.score > best.score)) return null;
-  return h('p', { class: 'muted small' }, `${pathName(best)} is still Best: switching builds has to add at least ${fmt(SWITCH_MIN * 100, 2)}% to be worth it, since less than that could be luck.`);
+  return h('p', { class: 'muted small' }, `${pathName(best)} stays Best: a switch has to add at least ${fmt(SWITCH_MIN * 100, 2)}%.`);
 }
 
 /** Which builds a plan assumes you tap crosshairs on, or null. */
 function tapNote(builds) {
   const names = [...new Set(builds.filter((b) => b && taps(b)).map((b) => b.name))];
-  return names.length ? h('p', { class: 'muted small' }, `Assumes you tap crosshairs on ${names.join(' and ')}.`) : null;
+  return names.length ? h('p', { class: 'muted small' }, `Tapping crosshairs on ${names.join(' and ')}`) : null;
 }
 
 function planTab() {
@@ -1349,38 +1349,35 @@ function planTab() {
   const included = planBuilds(d);
 
   const inputs = foldCard('plan-inputs', '',
-    [h('h2', {}, 'This bank'), h('span', { class: 'muted small' }, a.banked_seconds > 0 ? `${secs(a.banked_seconds)} banked` : 'No banked time')],
+    [h('h2', {}, 'This Bank'), h('span', { class: 'have when-shut' }, a.banked_seconds > 0 ? secs(a.banked_seconds) : 'No banked time')],
     h('div', { class: 'grid2' },
       bankField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
-      numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
-        { decimals: true, help: `of ${fmt(expToNext(a.arch_level))} for level ${a.arch_level + 1}` })),
-    h('div', { class: 'grid4 holdings' }, holdingFields(a)),
-    h('div', { class: 'field' }, h('span', {}, 'What counts'),
+      expField(a)),
+    holdingFields(a),
+    h('div', { class: 'field' }, h('h3', {}, 'What counts ', info('What counts', 'The plan improves everything ticked here.', 'Each fragment counts by how much of your upgrading it pays for.', 'Exp counts through the stat point the next level gives.')),
       h('div', { class: 'checks' }, idolGoals(a).length ? h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: planIdols(d),
           onchange: (e) => change(`Idol Goal: ${e.target.checked ? 'in' : 'left out of'} the Plan`, (dd) => { dd.settings.planIdols = e.target.checked; }, { quiet: true }) }), 'Idol Goal') : null,
       planChoices(a).map((k) => h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: keys.includes(k), disabled: keys.length === 1 && keys.includes(k),
           onchange: (e) => setKey(k, e.target.checked) }), KEY_LABEL[k])))),
-    d.builds.length > 1 ? h('div', { class: 'field' }, h('span', {}, 'Builds to plan'),
+    d.builds.length > 1 ? h('div', { class: 'field' }, h('h3', {}, 'Builds to plan'),
       h('div', { class: 'checks' }, d.builds.map((b) => h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: !b.noPlan, disabled: included.length === 1 && included[0] === b,
           onchange: (e) => change(`${b.name}: ${e.target.checked ? 'in' : 'left out of'} the Plan`, (dd) => {
-            dd.builds.find((x) => x.id === b.id).noPlan = !e.target.checked; }, { quiet: true }) }), b.name)))) : null,
-    h('p', { class: 'muted tiny' }, 'The plan improves these overall. Exp counts through the stat point the next level gives. Fewer builds plan faster.'));
+            dd.builds.find((x) => x.id === b.id).noPlan = !e.target.checked; }, { quiet: true }) }), b.name)))) : null);
 
   if (d.follow) return followView(d, a);
   const stale = d.builds.filter((b) => needsOptimize(d.account, b));
   const out = [inputs];
-  if (stale.length) out.push(h('p', { class: 'warn small' }, `You’ve levelled up since ${stale.map((b) => b.name).join(' and ')} ${stale.length > 1 ? 'were' : 'was'} optimized. Optimize on the Builds tab first, then plan.`));
+  if (stale.length) out.push(h('p', { class: 'warn small' }, `Optimize ${stale.map((b) => b.name).join(' and ')} first: you’ve levelled up since.`));
   out.push(busy ? h('div', { class: 'fresh busy small' }, h('div', { id: 'plan-status' }, `${planState.progress || 'Planning…'} (${Math.round(planState.frac * 100)}%)`),
       h('div', { class: 'progress' }, h('div', { id: 'plan-bar', style: `width:${Math.round(planState.frac * 100)}%` })))
       : planState.error || fresh ? h('div', { class: `row plan-bar ${planState.error ? 'warn' : 'fresh'} small` },
         h('span', {}, planState.error ? `Planning failed: ${planState.error}`
-          : `Plan is up to date (checked at ${new Date(res.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}).`),
+          : `Up to date (${new Date(res.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`),
         h('button', { class: 'secondary small-btn', onclick: () => { runPaths(key, a, d); render(); } }, planState.error ? 'Try again' : 'Re-check'))
-          : h('div', { class: 'fresh stale-bar row' }, h('span', { class: 'small' }, res ? 'Plan is out of date.' : 'Plan the next target.'),
-            h('button', { class: 'small-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update plan' : 'Plan')));
+          : h('button', { class: 'hero-btn', onclick: () => { runPaths(key, a, d); render(); } }, res ? 'Update Plan' : 'Plan'));
   const goalCard = planIdols(d) ? idolGoalCard(a) : null;
   if (!res) { out.push(goalCard); return out; }
 
@@ -1389,19 +1386,19 @@ function planTab() {
   const chosen = res.paths.find((r) => r.id === planState.chosen) || best;
   const tg = targetText(a, best, res);
   out.push(h('section', { class: cls },
-    h('p', { class: 'muted small target-kicker' }, 'Next target'), h('h2', { class: 'target-title' }, tg.title),
-    tg.when ? h('p', { class: 'small' }, tg.when) : null,
+    h('p', { class: 'target-kicker' }, 'Next target'), h('h2', { class: 'target-title' }, tg.title),
+    tg.when ? h('p', { class: 'target-when' }, tg.when) : null,
     h('p', { class: 'target-how' }, pathHow(best)),
     tapNote(best.legs.map((l) => d.builds.find((x) => x.id === l.build.id) || l.build)),
-    whyPath(a, res).map((x) => h('p', { class: 'small' }, x)),
+    bullets(whyPath(a, res), 'why small'),
     lockedNote(best)));
 
   // Timeline for the chosen path.
   const p = craftsOf(chosen, a), end = Math.round(pathEnd(chosen));
   let b = d.builds.find((x) => x.id === chosen.legs[0].build.id) || chosen.legs[0].build;
-  const first = splitText(b.stats);
+  const first = splitItems(b.stats);
   const mark = (t, title, note) => ({ t, row: () => h('div', { class: 'step-row switch' }, h('div', { class: 'step-t num' }, secs(t)),
-    h('div', { class: 'step-what' }, h('strong', {}, title), h('div', { class: 'muted tiny' }, note)), h('span')) });
+    h('div', { class: 'step-what' }, h('strong', {}, title), bullets([note], 'fx one')), h('span')) });
   const saveAt = savesFrom(chosen);
   // Things to know along the way that aren't steps.
   const marks = [saveAt && saveAt.t > 0 && saveAt.t < end ? mark(saveAt.t, `Keep your ${saveAt.names} for idols`, 'For your idol goal: no more upgrades that cost them') : null,
@@ -1414,32 +1411,24 @@ function planTab() {
   }
   rows.push(...marks.map((m) => m.row()));
   const timeline = h('section', { class: cls }, h('h2', {}, `Timeline: ${pathName(chosen)}`),
-    chosen !== best ? h('p', { class: 'small warn' }, 'This isn’t the best path. ', h('button', { class: 'link', onclick: () => { planState.chosen = null; render(); } }, 'Show the best one')) : null,
-    h('p', { class: 'small' }, `Start on ${chosen.legs[0].build.name} (${first}). `, a.banked_seconds > 0 ? 'Times are seconds of your bank from now.'
-      : 'No banked time, so times are seconds of real-time play from now.'),
+    chosen !== best ? h('p', { class: 'small warn' }, 'Not the best path. ', h('button', { class: 'link', onclick: () => { planState.chosen = null; render(); } }, 'Show the best one')) : null,
+    h('div', { class: 'start-on' }, h('strong', {}, `Start on ${chosen.legs[0].build.name}`), bullets(first, 'fx')),
+    a.banked_seconds > 0 ? null : h('p', { class: 'muted small' }, 'No banked time: these are seconds of real-time play.'),
     rows.length ? rows : h('p', { class: 'muted' }, chosen.saving ? 'Nothing to buy: keep saving.' : 'Nothing to buy on the way.'),
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(end)),
       h('div', { class: 'step-what' }, h('strong', {}, chosen.toGoal && chosen.goalAt.avg <= end + 1 ? 'Idol goal reached (on average)' : p.end.level > a.arch_level ? `Level ${p.end.level} reached` : a.banked_seconds > 0 ? 'End of your bank' : 'End of the plan'),
-        h('div', { class: 'muted tiny' }, `Level ${p.end.level}, ${fmt(p.end.exp)} Exp · `,
-          fragList(shownFrags(a), p.end.holdings))), h('span')),
-    a.banked_seconds > end + 1 ? h('p', { class: 'muted tiny' },
-      `That leaves about ${secs(a.banked_seconds - end)} of your bank. ${!chosen.toGoal && p.end.level > a.arch_level ? 'With a new stat point to place, optimize your builds here, then plan the next target.' : 'Check in when you get here and plan the next target.'}`) : null,
-    fresh && (end >= 1 || p.steps.some((s) => s.type === 'craft')) ? h('div', { class: 'row' }, h('button', { onclick: () => startFollowing(chosen, res) }, 'Follow this plan (Active mode)'),
-      h('span', { class: 'muted tiny' }, 'Check in as you go, and the plan stays current.')) : null,
+        bullets([`Level ${p.end.level}`, `${fmt(p.end.exp)} Exp`, ...fragItems(shownFrags(a), p.end.holdings)], 'fx')), h('span')),
+    a.banked_seconds > end + 1 ? h('p', { class: 'muted small' }, `Leaves about ${secs(a.banked_seconds - end)} of your bank`) : null,
+    fresh && (end >= 1 || p.steps.some((s) => s.type === 'craft')) ? h('button', { class: 'hero-btn', onclick: () => startFollowing(chosen, res) }, 'Follow this plan') : null,
     idolBlurb(chosen));
 
-  const share = res.keys.filter((k) => k !== 'floor').map((k) => `${CURRENCY_LABELS[k]} ${fmt(res.weights[k] * 100)}%`).join(', ');
-  const paths = res.paths.length > 1 ? h('section', { class: cls }, h('h2', {}, 'Paths compared'),
-    h('p', { class: 'muted small' }, res.aim === 'goal' ? 'Each path runs until you have the fragments for your idols (on average). The % is how much faster you’d earn each by then. Tap one to see its timeline.'
-      : `Gains over the next ${secs(res.horizon)}. Tap one to see its timeline.`),
+  const paths = res.paths.length > 1 ? h('section', { class: cls }, h('h2', {}, 'Paths Compared ', info('Paths compared', 'Tap a path to see its timeline.', 'Overall is how much faster your fragments improve you by the end. It isn’t the other columns added up.',
+      `Switching builds partway has to win by at least ${fmt(SWITCH_MIN * 100, 2)}% to be Best, since less could be luck.`, 'A dash means that fragment is too rare to measure.')),
+    h('p', { class: 'muted small' }, res.aim === 'goal' ? 'Until you have the fragments for your idols, on average'
+      : `Gains over the next ${secs(res.horizon)}`),
     pathTable(res, chosen), marginNote(res),
-    details('target-help', 'How this is worked out',
-      res.aim === 'goal' ? h('p', { class: 'small' }, `Your idol goal is close, so the quickest path to it wins. It tries saving from the start on each build, and buying upgrades for the first ${secs(res.horizon)} before saving on whichever build finishes soonest. Upgrades on the way are chosen for what they add to the fragments your idols need, and paid for with the others while you save. Level-ups and their stat points on the way are counted. A switch has to be at least 0.75% quicker to be suggested.`) : null,
-      res.aim === 'goal' ? null : h('p', { class: 'small' }, `It tries each build on its own, and switching between them partway. Each timeline runs to that path’s own level-up, since that’s when your builds need optimizing again, or to the end of your bank if that’s sooner. To compare them fairly, the gains are all over the same time: long enough for the best path to reach level ${res.level}. A switch has to win by at least 0.75% to be suggested, since less is about the noise.`),
-      res.aim === 'goal' ? null : h('p', { class: 'small' }, `Overall is how much faster your fragments improve you by the end. Each fragment counts by how much of your upgrading it pays for: how fast you earn it × how much its best upgrade adds. Right now that’s ${share}. One that’s too rare to simulate reliably counts for less, or not at all (shown as –).${waiting(a, res.keys)}`),
-      res.aim === 'goal' ? null : h('p', { class: 'small' }, `A level counts only for its stat point (part of a level counts as that part), and fragments you haven’t spent count towards the next upgrade. So Overall isn’t just the columns added up.`),
-      h('p', { class: 'small' }, 'An idol goal comes first when it’s within about 3 levels’ time. If it’s further away, the plan improves fragment gain first.'),
-      h('p', { class: 'small' }, `Measured on the build that earns the most of each: ${res.keys.map((k) => `${KEY_LABEL[k]} on ${res.valuers[k].name}`).join(', ')}.`))) : null;
+    res.aim === 'goal' ? null : details('target-help', 'What each fragment counts for', bullets(weightItems(a, res))),
+    details('target-builds', 'Measured on', bullets(res.keys.map((k) => [typeName(k), `: ${res.valuers[k].name}`])))) : null;
   out.push(paths, timeline, goalCard);
   return out;
 }
@@ -1521,18 +1510,18 @@ function followView(d, a) {
 
   if (off) {
     out.push(h('div', { class: 'warn small follow-bar' },
-      h('p', {}, h('strong', {}, 'Deviated from the plan. '), b ? 'Something changed that the plan didn’t do (an edit on another tab, or a purchase it didn’t have). Leave Active mode and plan again?' : 'The build it follows is gone.'),
+      h('p', {}, h('strong', {}, 'Deviated from the plan. '), b ? 'Something changed that wasn’t one of its steps.' : 'The build it follows is gone.'),
       h('div', { class: 'row wrap' },
         h('button', { class: 'small-btn', onclick: () => stopFollowing(true) }, 'Update plan'),
         h('button', { class: 'secondary small-btn', onclick: () => stopFollowing(false) }, 'Exit Active mode'))));
   } else {
     out.push(h('div', { class: 'fresh small row following' },
-      h('span', {}, h('strong', {}, 'Active: '), `following ${f.build} · ${f.next >= n ? 'all steps done' : `step ${f.next + 1} of ${n}`}`),
-      h('button', { class: 'link small', onclick: () => stopFollowing(false) }, 'Exit Active mode')));
+      h('span', {}, h('strong', { class: 'follow-name' }, f.build), f.next >= n ? 'All steps done' : `Step ${f.next + 1} of ${n}`),
+      h('button', { class: 'secondary small-btn', onclick: () => stopFollowing(false) }, 'Exit Active mode')));
     out.push(tapNote([b]));
     if (ago > 2) {
       out.push(h('div', { class: 'warn small follow-bar' },
-        h('p', {}, `Your last check-in was ${fmt(ago, ago < 10 ? 1 : 0)} hours ago. If the game kept running, check in before the next step.`),
+        h('p', {}, `Your last check-in was ${fmt(ago, ago < 10 ? 1 : 0)} hours ago. Check in before the next step.`),
         h('button', { class: 'small-btn', onclick: () => followCheckIn(null) }, 'Check in')));
     }
     if (followUi.running) out.push(h('p', { class: 'muted tiny' }, followUi.running === 'split' ? 'Checking your stat split for the plan…' : 'Re-checking the plan from your numbers…'));
@@ -1541,7 +1530,7 @@ function followView(d, a) {
       out.push(h('div', { class: 'warn small follow-bar' },
         h('p', {}, h('strong', {}, 'A better stat split: '), `${splitDiff(f.split.from, f.split.stats)} gives `,
           h('strong', {}, `${pctSigned(g.gain)} ${f.split.metric.type === 'reach' ? 'stage push' : f.split.metric.label}`),
-          ` (±${fmt(g.half95 * 100, 1)}). Respec in game first, then Apply. The plan is re-made from the new split.`),
+          ` (±${fmt(g.half95 * 100, 1)}). Respec in game first, then Apply.`),
         h('div', { class: 'row wrap' },
           h('button', { class: 'small-btn', onclick: applySplit }, 'Apply'),
           h('button', { class: 'secondary small-btn', onclick: () => change('Kept the stat split', (dd) => { dd.follow.ignoredSplit = JSON.stringify(dd.follow.split.stats); dd.follow.split = null; }, { quiet: true }) }, 'Ignore'))));
@@ -1555,19 +1544,19 @@ function followView(d, a) {
             dd.follow = { ...splice(dd.follow, dd.follow.alert.next), ...keepLog(dd.follow) };
           }) }, 'Use the new plan'),
           h('button', { class: 'secondary small-btn', onclick: () => change('Kept the plan', (dd) => { dd.follow.alert = null; }, { quiet: true }) }, 'Keep this plan'))));
-    } else if (followUi.recheck === 'same') out.push(h('p', { class: 'muted tiny' }, 'Re-checked from your numbers: same next step.'));
-    else if (followUi.recheck === 'same+split') out.push(h('p', { class: 'muted tiny' }, 'Re-checked from your numbers: same next step, and your stat split is still the best nearby.'));
-    else if (followUi.recheck === 'crafted') out.push(h('p', { class: 'muted tiny' }, 'Re-planned from the idols you crafted.'));
-    else if (followUi.recheck === 'replanned') out.push(h('p', { class: 'muted tiny' }, 'Re-planned with the new split.'));
+    } else if (followUi.recheck === 'same') out.push(h('p', { class: 'muted tiny' }, 'Re-checked: same next step'));
+    else if (followUi.recheck === 'same+split') out.push(h('p', { class: 'muted tiny' }, 'Re-checked: same next step, and your split is still best'));
+    else if (followUi.recheck === 'crafted') out.push(h('p', { class: 'muted tiny' }, 'Re-planned from the idols you crafted'));
+    else if (followUi.recheck === 'replanned') out.push(h('p', { class: 'muted tiny' }, 'Re-planned with the new split'));
   }
 
   // Your numbers at the last check-in, with how they compared with the plan.
   const Y = f.anchor ? { ...f.anchor, bank: f.base.bank - f.anchor.t } : f.last ? shown(f, f.last.actual) : { bank: f.base.bank, level: f.base.level, exp: f.base.exp, holdings: f.base.holdings };
   const dx = f.last ? diffs(f, f.last.expected, f.last.actual, f.last.from) : null;
-  const expCell = Y.level !== f.base.level ? `L${Y.level} · ${fmt(Y.exp)}` : fmt(Y.exp);
+  const expCell = Y.level !== f.base.level ? [h('div', { class: 'small' }, `Level ${Y.level}`), fmt(Y.exp)] : fmt(Y.exp);
   const frags = followFrags(f, a);
   const res = h('div', { class: 'table-wrap' }, h('table', { class: 'res-table' },
-    h('thead', {}, h('tr', {}, [f.real ? 'Played sec' : 'Banked sec', 'Exp', ...frags.map((k) => CURRENCY_LABELS[k])].map((x) => h('th', { class: 'num' }, x)))),
+    h('thead', {}, h('tr', {}, [f.real ? 'Played sec' : 'Banked sec', typeName('xp'), ...frags.map((k) => typeName(k))].map((x) => h('th', { class: 'num' }, x)))),
     h('tbody', {},
       h('tr', {}, h('td', { class: 'num' }, fmt(f.real ? (f.used || 0) : Y.bank)), h('td', { class: 'num' }, expCell),
         frags.map((k) => h('td', { class: 'num' }, held(Y.holdings[k])))),
@@ -1583,38 +1572,27 @@ function followView(d, a) {
     return h('div', { class: `step-row ${s.type === 'switch' ? 'switch' : ''} ${done ? 'done' : ''}` }, h('div', { class: 'step-t num' }, done ? '' : s.t - used < 0.5 ? 'now' : secs(s.t - used), clock),
       h('div', { class: 'step-what' },
         h('strong', {}, s.type === 'buy' ? [nameEl(s.id), ` ${s.from}→${s.to}`] : s.type === 'craft' ? craftTitle(s) : s.type === 'switch' ? `Switch to ${s.build}` : s.type === 'level' ? `Level ${s.level}` : `Place a point in ${STAT_LABELS[s.stat]}`),
-        h('div', { class: 'muted tiny' }, s.type === 'switch' ? `Respec from ${s.from} (free) · ${splitText((d.builds.find((y) => y.id === s.buildId) || { stats: {} }).stats)}` : s.type === 'buy' ? `${cost(s.cost)} · ` : s.type === 'craft' ? craftNote(s) : s.type === 'level' && s.stat ? `New point in ${STAT_LABELS[s.stat]} · ` : '',
-          s.fx ? fxLine(s.fx, b && b.goal) : '')),
-      done ? h('span', { class: 'muted tiny' }, '✓ done')
+        bullets([...(s.type === 'switch' ? [`Respec from ${s.from} (free)`, ...splitItems((d.builds.find((y) => y.id === s.buildId) || { stats: {} }).stats)]
+          : s.type === 'buy' ? [h('b', {}, `Cost: ${cost(s.cost)}`)] : s.type === 'craft' ? craftNote(s) : s.type === 'level' && s.stat ? [h('b', {}, `+1 ${STAT_LABELS[s.stat]}`)] : []),
+        ...(s.fx ? fxItems(s.fx, b && b.goal) : [])], 'fx')),
+      done ? h('span', { class: 'done-tick' }, '✓ Done')
         : h('button', { class: (now ? '' : 'secondary ') + 'small-btn', disabled: !now,
           onclick: () => (s.type === 'point' ? followPlaced(i) : quick ? followBuy() : followCheckIn(i)) }, label));
   });
 
   out.push(h('section', { class: 'card' + (off ? ' stale' : '') },
     h('h2', {}, `Timeline: ${f.build}`),
-    h('p', { class: 'small' }, h('strong', {}, 'Your numbers'),
-      h('span', { class: 'muted' }, f.last ? ' at the last check-in · under them, how they compare with what the plan expected' : f.next > 0 ? ' now' : ' when you started following')),
+    h('h3', { class: 'center' }, f.last ? 'Your numbers vs the plan ' : 'Your numbers ', info('Your numbers', 'The top row is your numbers at your last check-in.', 'Under them is how far ahead or behind the plan you are.', 'Going past a step doesn’t count against you.', 'Step times count from your last check-in.')),
     res,
-    h('p', { class: 'muted tiny' }, f.real ? `No banked time: times are seconds of real-time play from ${f.last ? 'your last check-in' : 'the start'}, with the clock time you’d get there.`
-      : `Times are banked seconds from ${f.last ? 'your last check-in' : 'the start'}.`),
+    f.real ? h('p', { class: 'muted small' }, 'No banked time: these are seconds of real-time play.') : null,
     rows.length ? rows : h('p', { class: 'muted' }, 'Nothing to buy on the way.'),
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(Math.max(0, f.horizon - used))),
       h('div', { class: 'step-what' }, h('strong', {}, f.toGoal ? 'Idol goal reached (on average)' : f.end.level > f.base.level ? `Level ${f.end.level} reached` : f.real ? 'End of the plan' : 'End of your bank'),
-        h('div', { class: 'muted tiny' }, `Level ${f.end.level}, ${fmt(f.end.exp)} Exp · `,
-          fragList(frags, f.end.holdings))), h('span')),
+        bullets([`Level ${f.end.level}`, `${fmt(f.end.exp)} Exp`, ...fragItems(frags, f.end.holdings)], 'fx')), h('span')),
     h('div', { class: 'row wrap' },
       h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in (no purchase)'),
       f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check the plan') : null,
-      f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & plan the next target') : null),
-    details('follow-help', 'How Active mode works',
-      h('p', { class: 'small' }, 'Upgrades you can afford right now just say Buy: one tap adds the upgrade and takes off its cost. For later ones, tap Buy & check in when you buy them in game. The boxes start at what the plan expects; change any that differ and tap Done. Your account is set to your numbers, and the plan carries on.'),
-      craftTypes(f).length ? h('p', { class: 'small' }, 'Craft & check in also asks which idols you got, for the types in your goal. If one of them was an idol you’re after, the plan is re-checked and offers a shorter one. When the goal is met, Active mode ends and the next target is planned. Unlucky so far when the steps run out? Check in and plan again for the rest.') : null,
-      h('p', { class: 'small' }, 'After each check-in the plan carries on from your numbers: the times are how much longer each step takes from there. It’s also re-checked in the background. It only speaks up if the next step changes. Then your stat split is checked too: purchases like Flat Damage can make some points worth moving. If a nearby split is clearly better by at least 1%, it offers it with Apply.'),
-      h('p', { class: 'small' }, 'Tapped crosshairs along the way? Enter how many when you check in. What they earned is added to what your numbers are compared with, and if you were watching the whole time they also count towards your rate on the Crosshairs tab.'),
-      h('p', { class: 'small' }, 'Each check-in is saved to the Log right away, so nothing is lost if you never exit. If a check-in shows more than your banked time could have earned (the game ran in real time), it’s left out of the Log, and the Log starts a new entry from there.'),
-      f.real ? h('p', { class: 'small' }, 'With no banked time, the plan runs in real time. Check-ins fill in the seconds played from the clock since your last check-in; change it if the game wasn’t running all that time.') : null,
-      h('p', { class: 'small' }, 'Overshot a step (let the time run past it)? That’s fine: your numbers are compared with what the plan expects for the banked time you actually used, so the extra time doesn’t count as ahead or behind.'),
-      h('p', { class: 'small' }, 'Changing your numbers anywhere else counts as leaving the plan.'))));
+      f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & plan the next target') : null)));
   return out;
 }
 
@@ -1680,7 +1658,7 @@ function followCheckIn(i) {
     const costIn = h('input', { type: 'number', inputmode: 'decimal', step: 'any', min: 1, value: g.cost ?? Math.round(craftCost(g.n0 + n) * 100) / 100 });
     costIn.addEventListener('change', () => { const x = parseFloat(costIn.value); g.cost = x > 0 ? x : null; idolRows(g); check(); });
     put(g.el, h('p', { class: 'small' }, h('strong', {}, `${label} idols you own now `),
-      h('span', { class: 'muted' }, g.n ? `· ${got} of ${g.n} new entered` : got ? `· ${got} new` : '· change any you crafted')),
+      h('span', { class: 'muted' }, g.n ? `(${got} of ${g.n} new entered)` : got ? `(${got} new)` : '(change any you crafted)')),
     h('div', { class: 'grid2' }, g.list.map((i) => {
       const was = idolCount(a, i), want = (a.idol_goals || {})[i.id] | 0;
       return h('div', { class: 'field' }, h('span', {}, i.name, want > 0 ? h('span', { class: 'muted tiny' }, ` goal ${Math.min(i.cap, want)}`) : null, g.own[i.id] !== was ? h('span', { class: 'good tiny' }, ` +${g.own[i.id] - was}`) : null),
@@ -1689,16 +1667,16 @@ function followCheckIn(i) {
   }
   // The plan carries on from your numbers at the last check-in, so that's where both start.
   const prevA = f.anchor ? P[f.anchor.done] : expectedAt(f, 0);
-  const bankRow = () => h('label', { class: 'field' }, h('span', {}, 'Banked seconds'), bankInput(v.bank, { onInput: (x) => { v.bank = Math.max(0, x); check(); reTap(); } }));
+  const bankRow = () => h('label', { class: 'field big-field' }, h('span', {}, 'Banked seconds'), bankInput(v.bank, { onInput: (x) => { v.bank = Math.max(0, x); check(); reTap(); } }));
   const field = (label, get, set, int) => {
     const input = h('input', { type: 'number', inputmode: int ? 'numeric' : 'decimal', step: int ? 1 : 'any', min: 0, value: get() });
     input.addEventListener('input', () => { const x = int ? parseInt(input.value, 10) : parseFloat(input.value); if (Number.isFinite(x)) { set(Math.max(0, x)); check(); } });
-    const el = h('label', { class: 'field' }, h('span', {}, label), input);
+    const el = h('label', { class: 'field big-field' }, h('span', {}, label), input);
     el.input = input;
     return el;
   };
   const holdField = (k) => {
-    const el = field(`${CURRENCY_LABELS[k]} held`, () => v.holdings[k], (x) => { v.holdings[k] = x; typed.add(k); }, false);
+    const el = field(typeName(k), () => v.holdings[k], (x) => { v.holdings[k] = x; typed.add(k); }, false);
     inputs[k] = el.input;
     return el;
   };
@@ -1731,7 +1709,7 @@ function followCheckIn(i) {
         if (id !== tap.busy) return;
         tap.boost = boost;
         const x = (boost.xp - 1) * 100;
-        tapNoteEl.textContent = `${fmt(tap.tapped)} in ${secs(secsHere)}: about ${x < 0 ? '−' : '+'}${fmt(Math.abs(x), 1)}% Exp against the plan${taps(followBuild(d)) ? `, which assumes about ${fmt(tapShare(a) * secsHere / CROSSHAIR_SECONDS)}` : ''}. Counted when comparing your numbers.`;
+        tapNoteEl.textContent = `${fmt(tap.tapped)} in ${secs(secsHere)}: about ${x < 0 ? '−' : '+'}${fmt(Math.abs(x), 1)}% Exp against the plan`;
       } catch (e) { if (id === tap.busy) { tap.boost = null; tapNoteEl.textContent = e instanceof Cancelled ? '' : `Couldn’t work out what they earned: ${e.message}`; } }
       if (id === tap.busy) { tap.pending = false; check(); }
     }, 400);
@@ -1743,7 +1721,7 @@ function followCheckIn(i) {
   };
   const tapEl = h('details', { class: 'tap-in', open: taps(followBuild(d)) }, h('summary', {}, 'Crosshairs you tapped'),
     h('div', { class: 'grid2' }, tapField('Tapped', 'tapped'), tapField('Missed (if you counted)', 'missed')),
-    h('label', { class: 'choice' }, wholeBox, h('span', {}, 'I was watching the whole time', h('div', { class: 'muted tiny' }, 'Then these also count towards your crosshair rate.'))),
+    h('label', { class: 'choice' }, wholeBox, h('span', {}, 'I was watching the whole time ', info('Watching the whole time', 'Tick this if you saw nearly every crosshair since your last check-in.', 'Then the count also improves your crosshair rate.', 'Tapping now and then would make your rate look too low.'), h('div', { class: 'muted tiny' }, 'Counts towards your crosshair rate'))),
     tapNoteEl);
   function check() {
     for (const g of idols) if (g.type in spent) spent[g.type] = P[done].spent[g.type] + craftSpend(a, g.type, craftedNow(g)) - (g.n ? craft.cost.amount : 0);
@@ -1767,15 +1745,15 @@ function followCheckIn(i) {
     if (!touched) countBox.checked = !rt;
   }
   const body = h('div', { class: 'follow-dlg' },
-    end ? h('p', { class: 'small' }, 'Your numbers at the end of this plan. Then the next target is planned from them.') : null,
-    h('p', { class: 'small muted' }, at || f.real ? 'Filled in with what the plan expects now. Change any that differ.' : 'Your numbers now.'),
+    end ? h('p', { class: 'small' }, 'Next, a new target is planned from these.') : null,
+    h('p', { class: 'small muted' }, at || f.real ? 'What the plan expects. Change any that differ.' : 'Your numbers now.'),
     craft ? h('p', { class: 'small' }, `${craftTitle(craft)} in game for ${cost(craft.cost)}, then tap ▲ on the ones you got. Stop early if you reach your goal.`) : null,
     idols.map((g) => g.el),
     h('div', { class: 'grid2' },
       f.real ? field('Seconds played (since you started)', () => v.played, (x) => { v.played = x; reTap(); }, true)
         : bankRow(),
       field('Arch level', () => v.level, (x) => { v.level = Math.max(1, x); }, true),
-      field('Current Exp', () => v.exp, (x) => { v.exp = x; }, false),
+      field(typeName('xp', 'Current Exp'), () => Math.floor(v.exp), (x) => { v.exp = x; }, false),
       ...holdKeys.map(holdField)),
     warnEl, tapEl,
     h('label', { class: 'choice' }, countBox, h('span', {}, 'Count in the Log')));
@@ -1992,34 +1970,31 @@ function trackCard(a, d) {
   const open = d.logOpen;
   if (!open) {
     const b = activeBuild();
-    return h('section', { class: 'card' }, h('h2', {}, 'Track a bank'),
-      h('p', { class: 'muted small' }, 'Before you spend banked time, enter your banked seconds, Exp and fragments (Plan tab), then start. When you’re done, enter where you ended up. Tap Bought on the Plan or Upgrades tab as you buy, so purchases are counted.'),
+    return h('section', { class: 'card' }, h('h2', {}, 'Track a Bank ', info('Track a bank', 'Enter your numbers first, then start and spend your bank.', 'Tap Bought in the app as you buy.', 'Then enter where you ended up.', 'Following a plan does all this for you.')),
       h('label', { class: 'field' }, h('span', {}, 'Build you’ll run'),
         h('select', { onchange: (e) => change('Switched build', (dd) => { dd.activeBuildId = e.target.value; }, { quiet: true }) },
           d.builds.map((x) => h('option', { value: x.id, selected: b && x.id === b.id }, x.name)))),
       h('button', { disabled: !b || !(a.banked_seconds > 0), onclick: () => change(`Started tracking ${b.name}`, (dd) => { dd.logOpen = startSnapshot(dd.account, b); }) },
-        a.banked_seconds > 0 ? `Start with ${secs(a.banked_seconds)} banked` : 'Enter banked seconds on the Plan tab first'));
+        a.banked_seconds > 0 ? `Start with ${secs(a.banked_seconds)} banked` : 'Enter your banked seconds first'));
   }
   const b = d.builds.find((x) => x.id === open.buildId);
   const end = { banked: a.banked_seconds, level: a.arch_level, exp: a.current_exp || 0,
     holdings: Object.fromEntries(shownFrags(a).map((k) => [k, a.holdings[k] || 0])) };
   const bought = purchasesSince(open, a);
-  const num = (label, val, set, opts) => numberField(label, val, set, opts);
   const form = h('div', {},
     h('div', { class: 'grid2' },
       bankField('Banked seconds left', end.banked, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
-      num('Level now', end.level, (v) => setAcc('Level', (x) => { x.arch_level = v; }))),
-    h('div', { class: 'grid2' },
-      num('Exp now', end.exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }), { decimals: true, help: `of ${fmt(expToNext(end.level))}` })),
-    h('div', { class: 'grid4 holdings' }, shownFrags(a).map((k) => num(`${CURRENCY_LABELS[k]} now`, end.holdings[k],
-      (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: true, step: 0.01 }))));
+      bigField('Arch level', end.level, (v) => setAcc('Level', (x) => { x.arch_level = Math.max(1, v); }))),
+    bigField(typeName('xp', 'Current Exp'), Math.floor(end.exp), (v) => setAcc('Exp', (x) => { x.current_exp = Math.max(0, v); }), { help: h('span', { class: 'muted tiny' }, `of ${fmt(expToNext(end.level))}`) }),
+    h('div', { class: 'trio' }, shownFrags(a).map((k) => bigField(typeName(k), gameFrag(end.holdings[k]),
+      (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = Math.max(0, v); }), { decimals: true }))));
   const noteEl = h('input', { type: 'text', placeholder: 'Note (optional)', class: 'note-input' });
-  return h('section', { class: 'card' }, h('h2', {}, 'Tracking a bank'),
-    h('p', { class: 'small' }, `${open.build} since ${new Date(open.date).toLocaleString()} · started with ${secs(open.banked)} banked, level ${open.level}, ${fmt(open.exp)} Exp, `
-      + shownFrags(a).filter((k) => open.holdings[k] != null).map((k) => `${fmt(open.holdings[k], 2)} ${CURRENCY_LABELS[k]}`).join(', ')),
-    h('p', { class: 'muted small' }, 'When you’ve finished, enter where you are now (these also update your account). A fragment you leave unchanged isn’t counted.'),
+  return h('section', { class: 'card' }, h('h2', {}, `Tracking ${open.build}`),
+    h('h3', {}, 'Started with'),
+    bullets([secs(open.banked), `Level ${open.level}`, `${fmt(open.exp)} Exp`, ...fragItems(shownFrags(a).filter((k) => open.holdings[k] != null), open.holdings), new Date(open.date).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })], 'cols small'),
+    h('h3', {}, 'Where you are now'),
     form,
-    h('p', { class: 'small' }, bought.length ? `Bought: ${bought.map((p) => `${upgradeLabel(p.id)} ${p.from}→${p.to}${p.cost ? ` (${cost(p.cost)})` : ''}`).join(', ')}` : 'No purchases marked since you started.'),
+    bought.length ? h('div', {}, h('h3', {}, 'Bought'), bullets(bought.map((p) => `${upgradeLabel(p.id)} ${p.from}→${p.to}${p.cost ? ` (${cost(p.cost)})` : ''}`), 'small')) : null,
     noteEl,
     h('div', { class: 'row wrap' },
       h('button', { disabled: !(open.banked - end.banked > 0), onclick: () => {
@@ -2037,7 +2012,7 @@ function quickForm(a, d) {
       oninput: (e) => { const x = parseFloat(e.target.value); v[k] = Number.isFinite(x) ? x : (opts.nullable ? null : 0); } }));
   let buildId = b && b.id;
   return details('log-quick', 'Add a past result',
-    h('p', { class: 'muted small' }, 'Predicted with your account and the build as they are now, so use this for a bank without purchases.'),
+    h('p', { class: 'muted small' }, 'For a bank without purchases'),
     h('label', { class: 'field' }, h('span', {}, 'Build'),
       h('select', { onchange: (e) => { buildId = e.target.value; } }, d.builds.map((x) => h('option', { value: x.id, selected: x.id === buildId }, x.name)))),
     h('div', { class: 'grid2' }, f('Banked seconds used', 'seconds')),
@@ -2060,18 +2035,17 @@ function entryCard(e, p) {
     const pred = !q ? '…' : q.high - q.low > q.value * 0.002
       ? `${fmt(q.low, k === 'xp' ? 0 : 2)}–${fmt(q.high, k === 'xp' ? 0 : 2)}` : fmt(q.value, k === 'xp' ? 0 : 2);
     return h('div', { class: 'log-line' },
-      h('span', {}, FX_LABEL[k]),
+      h('span', {}, typeName(k)),
       h('span', { class: 'num' }, fmt(e.earned[k], k === 'xp' ? 0 : 2)),
       h('span', { class: 'num muted' }, pred),
       h('span', { class: 'num strong' }, q ? ratioText(q.ratio) : ''));
   });
   return h('div', { class: 'log-entry' },
-    h('div', { class: 'row' }, h('strong', {}, head), h('span', { class: 'muted small' }, ` · ${e.build}`),
+    h('div', { class: 'row' }, h('strong', { class: 'log-title' }, head),
       e.seeded ? h('span', { class: 'chip chip-muted' }, 'validation') : null),
-    h('p', { class: 'muted tiny' }, `${e.date} · ${secs(e.seconds)} used`
-      + (e.tapped != null ? ` · ${fmt(e.tapped)} crosshairs tapped` : '')
-      + (e.purchases.length ? ` · bought ${e.purchases.map((x) => `${upgradeLabel(x.id)} ${x.from}→${x.to}`).join(', ')}` : '')
-      + (p && p.secondsForExp && e.kind === 'level' ? ` · engine: ${secs(p.secondsForExp)} for that Exp` : '')),
+    bullets([e.build, e.date, `${secs(e.seconds)} used`, e.tapped != null ? `${fmt(e.tapped)} crosshairs tapped` : null,
+      p && p.secondsForExp && e.kind === 'level' ? `Predicted ${secs(p.secondsForExp)}` : null,
+      ...e.purchases.map((x) => `Bought ${upgradeLabel(x.id)} ${x.from}→${x.to}`)], 'muted small'),
     e.note ? h('p', { class: 'muted tiny' }, e.note) : null,
     h('div', { class: 'log-line head' }, h('span', {}, ''), h('span', {}, 'Actual'), h('span', {}, 'Predicted'), h('span', {}, 'Ratio')),
     rows,
@@ -2085,12 +2059,10 @@ function logTab() {
   const entries = d.log.slice().reverse();
   const sum = summarize(d.log, new Map(d.log.map((e) => [e.id, predOf(e)])));
   const out = [trackCard(a, d)];
-  out.push(h('section', { class: 'card' }, h('h2', {}, 'Actual vs predicted'),
-    h('p', { class: 'muted small' }, 'Actual ÷ predicted over all results. 100% means the engine got it right; above 100% means you earned more than it predicts.'),
-    LOG_KEYS.filter((k) => k === 'xp' || sum[k] || shownFrags(a).includes(k)).map((k) => h('div', { class: 'rate' }, h('span', {}, FX_LABEL[k]),
+  out.push(h('section', { class: 'card' }, h('h2', {}, 'Actual vs Predicted ', info('Actual vs predicted', '100% means the prediction was spot on.', 'Above 100% means you earned more than predicted.')),
+    LOG_KEYS.filter((k) => k === 'xp' || sum[k] || shownFrags(a).includes(k)).map((k) => h('div', { class: 'rate' }, h('span', {}, typeName(k)),
       h('span', { class: 'num' }, sum[k] ? `${ratioText(sum[k].ratio)}` : '–',
-        h('span', { class: 'muted tiny' }, sum[k] ? ` over ${sum[k].n} result${sum[k].n > 1 ? 's' : ''}` : ' no results yet')))),
-    !FRAG_KEYS.some((k) => sum[k]) ? h('p', { class: 'muted tiny' }, 'Fragment rates have no checks yet: tracking a bank adds one.') : null));
+        h('span', { class: 'muted tiny' }, sum[k] ? ` over ${sum[k].n} result${sum[k].n > 1 ? 's' : ''}` : ' no results yet'))))));
   out.push(h('section', { class: 'card' }, h('h2', {}, 'Results'),
     entries.length ? entries.map((e) => entryCard(e, predOf(e))) : h('p', { class: 'muted' }, 'No results yet.'),
     quickForm(a, d),
@@ -2099,6 +2071,19 @@ function logTab() {
 }
 
 // ---- Account ------------------------------------------------------------------------------
+/** A number you can type with commas or a k ("25,398", "1.5k"), or NaN. */
+const readNum = (text) => { const m = /^([\d.]+)(k?)$/i.exec(String(text).replace(/[\s,]/g, '')); return m ? parseFloat(m[1]) * (m[2] ? 1000 : 1) : NaN; };
+const withCommas = (x, d = 0) => (Number.isFinite(x) ? x.toLocaleString('en-US', { maximumFractionDigits: d }) : '');
+
+/** A big centred number with no box round it; the dotted line under it says you can change it. */
+function bigField(label, value, onSet, { help = null, decimals = false } = {}) {
+  const shown = withCommas(value, decimals ? 2 : 0);
+  return h('label', { class: 'field big-field' }, h('span', {}, label),
+    h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: shown,
+      onchange: (e) => { const x = readNum(e.target.value); if (Number.isFinite(x)) onSet(decimals ? x : Math.round(x)); else e.target.value = shown; } }),
+    help);
+}
+
 function numberField(label, value, onSet, { step = 1, min = 0, help = null, decimals = false } = {}) {
   return h('label', { class: 'field' }, h('span', {}, label),
     h('input', { type: 'number', inputmode: decimals ? 'decimal' : 'numeric', value, step, min,
@@ -2110,15 +2095,15 @@ function numberField(label, value, onSet, { step = 1, min = 0, help = null, deci
 }
 
 /** "120k", "1.5k" or "120,000" as a number, or NaN. */
-const readK = (text) => { const m = /^([\d.]+)(k?)$/i.exec(String(text).replace(/[\s,]/g, '')); return m ? Math.round(parseFloat(m[1]) * (m[2] ? 1000 : 1)) : NaN; };
+const readK = (text) => Math.round(readNum(text));
 
 /** A box for banked seconds: takes "120k", and has a k button since a phone's number pad has no k. */
 function bankInput(value, { onInput = null, onChange = null } = {}) {
-  const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value });
+  const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: withCommas(value) });
   const k = h('button', { type: 'button', class: 'secondary k-btn', 'aria-label': 'Thousand: turns 120 into 120,000', onclick: () => {
     const x = readK(input.value);
     if (!(x > 0) || x >= 1000) return;   // already in full
-    input.value = Math.round(parseFloat(input.value.replace(/[\s,]/g, '')) * 1000);
+    input.value = withCommas(Math.round(readNum(input.value) * 1000));
     input.dispatchEvent(new Event('input'));
     // Still being typed in: it's saved when you leave the box, like any other.
     if (document.activeElement !== input) input.dispatchEvent(new Event('change'));
@@ -2127,12 +2112,12 @@ function bankInput(value, { onInput = null, onChange = null } = {}) {
   k.addEventListener('pointerdown', (e) => e.preventDefault());
   k.addEventListener('mousedown', (e) => e.preventDefault());
   if (onInput) input.addEventListener('input', () => { const x = readK(input.value); if (Number.isFinite(x)) onInput(x); });
-  if (onChange) input.addEventListener('change', () => { const x = readK(input.value); if (Number.isFinite(x)) onChange(x); else input.value = value; });
+  if (onChange) input.addEventListener('change', () => { const x = readK(input.value); if (Number.isFinite(x)) onChange(x); else input.value = withCommas(value); });
   const el = h('span', { class: 'with-k' }, input, k);
   el.input = input;
   return el;
 }
-const bankField = (label, value, onChange) => h('label', { class: 'field' }, h('span', {}, label), bankInput(value, { onChange }));
+const bankField = (label, value, onChange) => h('label', { class: 'field big-field' }, h('span', {}, label), bankInput(value, { onChange }));
 
 function details(id, summary, ...kids) {
   const el = h('details', { open: ui.open.has(id) }, h('summary', {}, summary), ...kids);
@@ -2194,7 +2179,7 @@ function checkIn() {
     const next = () => { read(); if (i === steps.length - 1) save(); else { i++; show(); } };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
     put(dlg,
-      h('p', { class: 'muted tiny' }, `Check in · ${i + 1} of ${steps.length}`),
+      h('p', { class: 'muted tiny' }, `${i + 1} of ${steps.length}`),
       h('label', { class: 'field' }, h('span', { class: 'big-label' }, st.label), box,
         st.help ? h('span', { class: 'muted tiny' }, st.help()) : null),
       h('div', { class: 'progress' }, h('div', { style: `width:${Math.round((i + 1) / steps.length * 100)}%` })),
@@ -2209,9 +2194,16 @@ function checkIn() {
   show();
 }
 
+/** Current Exp, with a bar for how far it is to the next level. */
+function expField(a) {
+  const need = expToNext(a.arch_level), share = need > 0 ? Math.min(1, (a.current_exp || 0) / need) : 0;
+  return bigField(typeName('xp', 'Current Exp'), a.current_exp || 0, (v) => setAcc('Exp', (x) => { x.current_exp = v; }), { decimals: true,
+    help: h('span', { class: 'exp-bar' }, h('span', { class: 'exp-track' }, h('span', { style: `width:${(share * 100).toFixed(1)}%` })),
+      h('span', { class: 'muted small' }, `${fmt(need)} for level ${a.arch_level + 1}`)) });
+}
+
 function accountTab() {
   const a = D().account;
-  const need = expToNext(a.arch_level);
   const setLevel = (v) => change(`Level ${v}`, (d) => {
     if (v > d.account.arch_level) for (const b of d.builds) b.reoptimize = true;
     d.account.arch_level = v;
@@ -2219,15 +2211,14 @@ function accountTab() {
 
   return [
     h('section', { class: 'card checkin' },
-      h('p', { class: 'small' }, 'Back from a session? Check in steps through your level, Exp, max stage, banked time and fragments.'),
       h('div', { class: 'row' },
-        h('button', { onclick: checkIn }, 'Check in'),
-        h('button', { class: 'secondary', onclick: goPlan }, 'Update plan'))),
+        h('button', { class: 'hero-btn', onclick: checkIn }, 'Check In'),
+        h('button', { class: 'secondary hero-btn', onclick: goPlan }, 'Update Plan'))),
     h('section', { class: 'card' }, h('h2', {}, 'Progress'),
       h('div', { class: 'levels' },
         h('div', { class: 'field' }, h('span', {}, 'Arch level'),
           stepper(a.arch_level, setLevel, { min: 1, max: 999, label: 'Arch level' }),
-          h('span', { class: 'muted tiny' }, `Stat points: ${statBudget(a)}`)),
+          null),
         h('div', { class: 'field' }, h('span', {}, 'Max stage'),
           stepper(a.current_max_floor, (v) => setAcc(`Max stage ${v}`, (x) => { x.current_max_floor = v; }),
             { min: 1, max: 999, label: 'Max stage reached' })),
@@ -2235,10 +2226,9 @@ function accountTab() {
           stepper(a.obelisk_level, (v) => setAcc(`Obelisk level ${v}`, (x) => { x.obelisk_level = v; }),
             { min: 1, max: 999, label: 'Obelisk level' }))),
       bankField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
-      numberField('Current Exp', a.current_exp, (v) => setAcc('Exp', (x) => { x.current_exp = v; }),
-        { decimals: true, help: `${fmt(need)} needed for level ${a.arch_level + 1}` })),
+      expField(a)),
     h('section', { class: 'card' }, h('h2', {}, 'Holdings'),
-      h('div', { class: 'grid2' }, holdingFields(a))),
+      holdingFields(a)),
     idolsCard(a),
     upgradesCard(a),
     otherSettings(a),
@@ -2252,7 +2242,7 @@ const ASC2_GROUPS = ['kromak', 'world_quest_22', 'challenge_14', 'challenge_17']
 function checkRow(label, checked, onSet, { disabled = false, help = null } = {}) {
   return h('label', { class: 'check' + (disabled ? ' muted' : '') },
     h('input', { type: 'checkbox', checked: !!checked, disabled, onchange: (e) => onSet(e.target.checked) }),
-    h('span', {}, label, help ? h('span', { class: 'muted tiny' }, ` · ${help}`) : null));
+    h('span', {}, label, help ? h('span', { class: 'muted small sub-line' }, help) : null));
 }
 
 /** One bonus from outside Arch, with the control its kind needs (checkbox, rank, level). */
@@ -2286,7 +2276,7 @@ function extControl(a, g) {
         (n) => setAcc('Infernal bonus', (x) => { x.arch_ability_infernal_bonus_pct = n; }), { decimals: true, step: 0.01 }) : null);
   }
   return numberField(g.name, v, (n) => setRows(g.name, Math.min(g.max ?? 9999, Math.max(0, n))),
-    { help: [g.max != null ? `0 to ${fmt(g.max)}` : null, ignored].filter(Boolean).join(' · ') || null });
+    { help: [g.max != null ? `0 to ${fmt(g.max)}` : null, ignored].filter(Boolean).join(', ') || null });
 }
 
 /** Ascension, bonuses from outside Arch and cards: only what your progress can have. */
@@ -2295,30 +2285,29 @@ function otherSettings(a) {
     && (a.asc2_unlocked || !ASC2_GROUPS.includes(g.id)));
   const cardOpen = (id) => (a.asc1_unlocked || !id.startsWith('div')) && (a.asc2_unlocked || !id.endsWith('4'));
   const top = a.hades_unlocked ? 4 : 3;
-  return h('section', { class: 'card' }, h('h2', {}, 'Other settings'),
+  return h('section', { class: 'card' }, h('h2', {}, 'Other Settings'),
     details('acc-asc', 'Ascension',
       checkRow('Ascension 1 unlocked', a.asc1_unlocked, (on) => setAcc('Ascension 1', (x) => { x.asc1_unlocked = on; if (!on) x.asc2_unlocked = false; })),
       checkRow('Ascension 2 unlocked', a.asc2_unlocked, (on) => setAcc('Ascension 2', (x) => { x.asc2_unlocked = on; }),
         { disabled: !a.asc1_unlocked, help: a.asc1_unlocked ? null : 'needs Ascension 1' }),
       numberField('Starting speed pool', a.starting_speed_pool, (v) => setAcc('Speed pool', (x) => { x.starting_speed_pool = v; }))),
     details('acc-ext', 'Bonuses from outside Arch',
-      h('div', { class: 'ext-list' }, groups.map((g) => extControl(a, g))),
-      a.asc2_unlocked ? null : h('p', { class: 'muted tiny' }, 'Kromak Statue, World Quest 22 and Divine Challenges 14 and 17 show once Ascension 2 is unlocked.')),
+      h('div', { class: 'ext-list' }, groups.map((g) => extControl(a, g)))),
     details('acc-cards', 'Cards',
       // One row per block type, tiers 1–4 across.
-      h('div', { class: 'card-row card-head-row' }, h('span'), (a.asc2_unlocked ? [1, 2, 3, 4] : [1, 2, 3]).map((n) => h('span', { class: 'tiny muted' }, `Tier ${n}`))),
+      // (With all four tiers the type's name goes on its own line, so the boxes keep their width.)
+      h('div', { class: `card-row card-head-row${a.asc2_unlocked ? ' four' : ''}` }, h('span'), (a.asc2_unlocked ? [1, 2, 3, 4] : [1, 2, 3]).map((n) => h('span', {}, `Tier ${n}`))),
       ['dirt', 'com', 'rare', 'epic', 'leg', 'myth', 'div'].map((t) => {
         const ids = BLOCK_IDS.filter((id) => id.replace(/\d$/, '') === t);
         if (!ids.some(cardOpen)) return null;
-        return h('div', { class: 'card-row' }, h('span', { class: 'card-type' }, t === 'div' ? 'Divine' : t === 'dirt' ? 'Dirt' : CURRENCY_LABELS[t]),
-          ids.map((id) => (cardOpen(id) ? h('label', { class: 'field' },
-            h('select', { 'aria-label': `${t} tier ${id.slice(-1)}`, onchange: (e) => setAcc(`Card ${id}`, (x) => { x.cards[id] = parseInt(e.target.value, 10); }) },
+        return h('div', { class: `card-row${a.asc2_unlocked ? ' four' : ''}` }, h('span', { class: 'card-type' }, t === 'dirt' ? 'Dirt' : typeName(t)),
+          ids.filter((id) => a.asc2_unlocked || !id.endsWith('4')).map((id) => (cardOpen(id) ? h('label', { class: 'field' },
+            h('select', { class: `card-lv lv-${Math.min(a.cards[id] | 0, top)}`, 'aria-label': `${t} tier ${id.slice(-1)}`, onchange: (e) => setAcc(`Card ${id}`, (x) => { x.cards[id] = parseInt(e.target.value, 10); }) },
               CARD_LEVELS.slice(0, top + 1).map((l, i) => h('option', { value: i, selected: i === Math.min(a.cards[id] | 0, top) }, l))))
             : h('span'))));
       }),
       a.hades_unlocked ? numberField('Total infernal cards', a.total_infernal_cards, (v) => setAcc('Infernal cards', (x) => { x.total_infernal_cards = v; }))
-        : h('p', { class: 'muted tiny' }, 'Infernal cards need the Hades idol (Idols card, Divine).'),
-      a.asc1_unlocked && a.asc2_unlocked ? null : h('p', { class: 'muted tiny' }, `${a.asc1_unlocked ? '' : 'Divine cards need Ascension 1. '}Tier 4 cards need Ascension 2.`)));
+        : null));
 }
 
 /** A <details> that starts open or closed (remembers what you change). */
@@ -2351,16 +2340,16 @@ function goalLine(a, type) {
   const g = goalCost(a, type, a.idol_goals || {});
   if (!g) return null;
   const label = CURRENCY_LABELS[type];
-  return h('p', { class: 'small goal-line' }, h('strong', {}, 'Goal: '),
-    g.avg > 0 ? `about ${fmt(g.avg, 1)} ${label} on average (90% of the time ${fmt(g.p90, 1)} or less), ${fmt(g.crafts)} crafts.` : '',
-    g.blocked.map((b) => h('span', { class: 'warn-text' }, ` ${b.name}: ${b.why} first (crafting can’t do that).`)));
+  return bullets([g.avg > 0 ? [h('b', {}, 'Goal: '), `about ${fmt(g.avg, 1)} ${label}, ${fmt(g.crafts)} crafts`] : null,
+    g.avg > 0 ? `${fmt(g.p90, 1)} ${label} or less, 90% of the time` : null,
+    ...g.blocked.map((b) => h('span', { class: 'warn-text' }, `${b.name}: ${b.why} first`))], 'small goal-line');
 }
 
 /** "Current goal: 5× Minos (Rare)" with "You have 0" under it, for every idol with a goal, however deep its box is folded. */
 function idolGoalText(a) {
   const goals = IDOL_TYPES.flatMap((type) => shownIdols(a, type)).filter((i) => ((a.idol_goals || {})[i.id] | 0) > 0).map((i) => {
     const want = Math.min(i.cap, a.idol_goals[i.id] | 0), have = idolCount(a, i);
-    return h('p', { class: 'idol-goals' }, h('strong', {}, 'Current goal: '), `${fmt(want)}× ${i.name} (${CURRENCY_LABELS[i.type]})`,
+    return h('p', { class: 'idol-goals' }, h('strong', {}, 'Current goal: '), `${fmt(want)}× ${i.name} `, typeName(i.type, `(${CURRENCY_LABELS[i.type]})`),
       h('span', { class: 'muted small' }, have >= want ? `Done: you have ${fmt(have)}` : `You have ${fmt(have)}`));
   });
   return goals.length ? goals : null;
@@ -2381,17 +2370,16 @@ function idolsCard(a) {
     const open = list.filter((i) => { const st = idolState(a, i); return st.open || st.maxed || idolCount(a, i) > 0; });
     const hidden = list.length - open.length;
     const entered = (a.idol_costs || {})[type] > 0;
-    const summary = `${label}: ${total} owned · next craft ${fmt(cost, cost < 10 ? 2 : 1)}${nextLock ? ` · ${nextLock.i.name} ${nextLock.s.why.replace(' to unlock', '')}` : ''}`;
+    const summary = h('span', { class: 'idol-sum' }, typeName(type), bullets([`${total} owned`, `Next craft ${fmt(cost, cost < 10 ? 2 : 1)}`,
+      nextLock ? `${nextLock.i.name}: ${nextLock.s.why.replace(' to unlock', '')}` : null], 'muted small'));
     return fold(`idols-${type}`, summary, total > 0,
       h('div', { class: 'grid2' },
-        numberField('Next craft cost', (a.idol_costs || {})[type] || '', (v) => setAcc(`${label} idol cost`, (x) => {
+        numberField(['Next craft cost ', info('Next craft cost', 'Enter it as the game shows it.', 'It tells the planner how many you’ve crafted, as each craft raises it.')], (a.idol_costs || {})[type] || '', (v) => setAcc(`${label} idol cost`, (x) => {
           x.idol_costs = { ...(x.idol_costs || {}), [type]: v };
-        }), { decimals: true, step: 0.01, help: `As the game shows it. ${n} crafted, so the next 5 cost ${fmt([0, 1, 2, 3, 4].reduce((s, k) => s + craftCost(n + k), 0), 1)}` }),
+        }), { decimals: true, step: 0.01, help: `Next 5 cost ${fmt([0, 1, 2, 3, 4].reduce((s, k) => s + craftCost(n + k), 0), 1)}` }),
         h('div', { class: 'field' }, h('span', {}, 'Crafting pool'),
-          h('span', { class: 'small' }, pool.length ? pool.map((i) => i.name).join(', ') : 'Nothing (all locked or maxed)'),
-          h('span', { class: 'muted tiny' }, pool.length > 1 ? ` · each craft is 1 in ${pool.length}` : ''))),
-      h('p', { class: 'small' }, `${fmt(n)} crafted · ${fmt(Math.max(0, total - n))} from Idol Tokens`,
-        entered ? null : h('span', { class: 'muted' }, ' (no craft cost entered, so none crafted)')),
+          bullets(pool.length ? pool.map((i) => i.name) : ['All locked or maxed'], 'small'))),
+      bullets([`${fmt(n)} crafted${entered ? '' : ' (enter the craft cost)'}`, `${fmt(Math.max(0, total - n))} from Idol Tokens`], 'cols small'),
       goalLine(a, type),
       list.some((i) => i.id === 'hades') ? checkRow('Blackened Basker Legendary Fish T2 reached', a.hades_unlocked,
         (on) => setAcc('Hades fish', (x) => { x.hades_unlocked = on; }), { help: 'Hades needs it (with Arch level 85); it also allows Infernal cards' }) : null,
@@ -2408,9 +2396,8 @@ function idolsCard(a) {
           h('div', { class: 'field' }, h('span', {}, i.name), h('span', { class: 'muted tiny' }, idolState(a, i).why)), goalField(a, i)]))) : null);
   }).filter(Boolean);
   return foldCard('acc-idols', '', h('h2', {}, 'Idols'),
-    h('p', { class: 'muted small' }, 'How many of each idol you own (crafted or from tokens), and the next craft cost per type as the game shows it. The cost tells the planner how many you’ve crafted.'),
     idolGoalText(a),
-    a.obelisk_level == null ? h('p', { class: 'warn small' }, 'Enter your Obelisk level (Progress, above) so idols that need it show as locked.') : null,
+    a.obelisk_level == null ? h('p', { class: 'warn small' }, 'Enter your Obelisk level under Progress.') : null,
     groups);
 }
 
@@ -2422,12 +2409,11 @@ function upgradesCard(a) {
   }
   const setLvl = (id, v) => setAcc(`${upgradeLabel(id)} level ${v}`, (x) => { x.upgrade_levels[id] = v; });
   return foldCard('acc-upgrades', '', h('h2', {}, 'Upgrades'),
-    h('p', { class: 'muted small' }, 'Your current levels. Changing them here doesn’t touch your fragments.'),
     h('div', { class: 'upgrades' }, open.map((id) => {
       const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
       return h('div', { class: 'upg' },
         h('div', { class: 'upg-name' }, nameEl(id),
-          h('div', { class: 'muted tiny' }, nc ? `next ${cost(nc)}` : 'maxed')),
+          h('div', { class: 'muted small' }, nc ? `Next: ${cost(nc)}` : 'Maxed')),
         stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id), cap }));
     })),
     locked.length ? details('acc-locked', `Locked upgrades (${locked.length})`,
@@ -2449,7 +2435,7 @@ function settingsTab() {
   return [
     syncCard(),
     h('section', { class: 'card' }, h('h2', {}, 'Move to another device'),
-      h('p', { class: 'muted small' }, 'Without sync, or as a backup: make a code, copy it (into a note or Google Doc), then paste it on the other device under Import.'),
+      h('p', { class: 'muted small' }, 'Make a code here, then paste it under Import there.'),
       h('button', { onclick: async () => { out.value = await makeCode(store.data); copyBtn.disabled = false; } }, 'Make code'),
       out, copyBtn),
     h('section', { class: 'card' }, h('h2', {}, 'Import'), importBox()),
@@ -2464,7 +2450,6 @@ function settingsTab() {
       h('label', { class: 'field' }, h('span', {}, 'Optimizer time limit (seconds)'), seedsSel('optSeconds', [60, 120, 300, 600])),
       h('p', { class: 'muted tiny' }, `${pool ? pool.size : Math.min(8, navigator.hardwareConcurrency || 4)} engine workers on this device.`)),
     h('section', { class: 'card' }, h('h2', {}, 'Reset'),
-      h('p', { class: 'muted small' }, 'Deletes the account and builds saved on this device. Make a code first if you want a backup.'),
       h('button', { class: 'secondary danger', onclick: async () => {
         const ok = await dialog('Delete everything?', h('p', {}, 'Your account and all builds on this device will be deleted. You can undo right after, until you close the page.'
           + (syncOn() ? ' This also turns off sync on this device. The online copy and your other devices aren’t changed.' : '')),
@@ -2474,20 +2459,121 @@ function settingsTab() {
   ];
 }
 
-// ---- Help ----------------------------------------------------------------------------------
+// ---- How to use ----------------------------------------------------------------------------
+/** Opens How to use at the section for a tab. */
+function openHelp(id) {
+  for (const k of [...ui.open]) if (k.startsWith('how-')) ui.open.delete(k);
+  ui.open.add(`how-${id}`);
+  ui.tab = 'help';
+  render();
+  window.scrollTo(0, 0);
+  const el = document.getElementById(`how-${id}`);
+  if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - document.querySelector('header').offsetHeight - 12);
+}
+
 function helpTab() {
+  // [section id, title, ...[heading or null, ...points]]
+  const sections = [
+    ['start', 'Quick start',
+      [null, 'Account: enter your numbers, or tap Check In after a session.',
+        'Builds: tap Optimize All after every level-up.',
+        'Plan: tap Plan for the best build to run next and what to buy on the way.',
+        'Tap Follow this plan, then check in as you buy things in game.'],
+      ['Good to know', 'Times are banked seconds: the Arch time a run uses up.',
+        'Tap ? at the top of any tab to come back here.',
+        'Almost every change can be undone from the message at the bottom.']],
+    ['account', 'Account',
+      ['Your numbers', 'Tap any number to change it. A dotted line under it means it’s editable.',
+        'Check In goes through your level, Exp, stage, banked time and fragments one at a time.',
+        'For banked seconds, type 120k, or type 120 and tap k.'],
+      ['Fragments', 'Legendary shows from max stage 12, Mythic from 20 and Divine from 50.',
+        'They show sooner if you hold some or have an idol goal that needs them.'],
+      ['Idols', 'Enter how many of each you own, crafted or from tokens.',
+        'Enter the next craft cost as the game shows it. It tells the planner how many you’ve crafted.',
+        'Set a Goal on an idol and the Plan works towards it.'],
+      ['Upgrades', 'Changing a level here doesn’t touch your fragments. To spend them, buy from Upgrades or Plan.'],
+      ['Cards and bonuses', 'Infernal cards need the Hades idol.', 'Divine cards need Ascension 1. Tier 4 cards need Ascension 2.',
+        'Kromak Statue, World Quest 22 and Divine Challenges 14 and 17 show after Ascension 2.']],
+    ['builds', 'Builds',
+      ['Setting up', 'Priority is what a build is for. The optimizer and Upgrades both use it.',
+        'Next to each stat: what one point gives, then the total in brackets.',
+        'Include in Plan and Show on Upgrades choose where the build appears.'],
+      ['Optimizing', 'Optimize looks for a better stat split near this one.',
+        'Optimize All runs every build in turn. Results stay on each card until you apply or close them.',
+        'Do it after each level-up, since there’s a new point to place.',
+        'When a build’s main stat is at its cap, new points gain less. That’s often when farming starts to beat levelling.'],
+      ['Tapping crosshairs', 'Turn it on if you tap while running this build. It starts on for Stage push builds.',
+        'What tapping crosshairs changes compares the build with and without it.'],
+      ['The numbers', '± is the 95% range: how far off the simulation could be.',
+        'Every build runs on the same simulated luck, so differences between builds are real.']],
+    ['upgrades', 'Upgrades',
+      ['Reading a table', 'Each row is one more level, or one stat point.',
+        'Each build is ranked on its own priority. The other columns show what else changes.',
+        'Amount gained is per 1,000 sec.',
+        'Rows are sorted by the last column: priority gained per fragment spent.',
+        'The Stage column is the percentage points added to your chance of reaching that stage.'],
+      ['Colors', 'Green or red numbers are clear changes. Grey ones could be luck.',
+        'Blue row: best value, even if you can’t afford it yet.',
+        'Green row: best value you can afford now.',
+        'Gold row: best value and affordable, so buy it.',
+        'A grey cost is more than you have. A Stage tag means it’s locked until that max stage.'],
+      ['Buying', 'Tap a row for more detail, then Bought. It raises the level and takes off the cost.'],
+      ['Odd results', 'An upgrade can raise one rate and lower another. Longer runs can earn more Rare but less Common.',
+        'Some upgrades, like Flat Damage, only pay off every 2 or 3 levels. Tap the row to see those.',
+        'Unclear: can’t be told apart from no change. Negligible: too small to matter.']],
+    ['plan', 'Plan',
+      ['Making a plan', 'Tick what counts and which builds to use, then tap Plan. Fewer builds plan faster.',
+        'Next target is the recommendation. Tap a path in the table to see its timeline.',
+        'It ends at the next level-up, because your builds need optimizing again then, or when your bank runs out.'],
+      ['How paths are compared', 'It tries each build alone, and switching between them partway.',
+        'Overall is how much faster your fragments improve you by the end. It isn’t the other columns added up.',
+        'Each fragment counts by how much of your upgrading it pays for. One no upgrade costs yet counts for nothing.',
+        'A level counts for the stat point it gives.',
+        'A dash means a fragment is too rare to measure.',
+        `A switch has to win by at least ${fmt(SWITCH_MIN * 100, 2)}%, since less could be luck.`],
+      ['Idol goals', 'A goal comes first when it’s within about 3 levels’ time. Until then, fragment gain does.',
+        'Crafts are random picks, so amounts are averages. Idol Tokens aren’t counted.']],
+    ['active', 'Active mode',
+      ['Following a plan', 'Buy: you can afford it now, so one tap does it.',
+        'Buy & check in: buy it in game, then correct any number that differs.',
+        'Craft & check in also asks which idols you got.',
+        'Times count from your last check-in.'],
+      ['After a check-in', 'The plan carries on from your numbers and is re-checked. It speaks up only if the next step changes.',
+        'Your stat split is checked too, and a better one is offered if it gains at least 1%.',
+        'Going past a step is fine. You’re compared with what the time you really used should earn.',
+        'Changing your numbers on another tab counts as leaving the plan.'],
+      ['If your numbers look too high', 'If you tapped crosshairs, enter how many. That usually explains it.',
+        'Otherwise the game probably ran in real time, and that check-in is left out of the Log.',
+        'Rounding never sets it off: fragments over 100 and banked time over 100,000 are allowed for.'],
+      ['Without banked time', 'The plan runs in real time. Check-ins fill in the seconds since your last one.']],
+    ['log', 'Log',
+      [null, 'It compares what you really earned with what was predicted. 100% is spot on, and higher means you earned more.',
+        'Following a plan adds results by itself.'],
+      ['Track a Bank', 'Enter your numbers, start, then spend your bank.',
+        'Tap Bought in the app as you buy, so purchases are counted.',
+        'Enter where you ended up and save. A fragment you leave unchanged isn’t counted.']],
+    ['crosshairs', 'Crosshairs',
+      [null, 'Count over a few whole runs, or enter taps when you check in on a plan.',
+        'Counts add up, so your rate gets more accurate over time.',
+        'Counting misses too shows how often crosshairs appear.',
+        'A check-in only counts towards your rate if you were watching the whole time.'],
+      ['In the simulations', `There’s always one crosshair every ${CROSSHAIR_SECONDS} sec, which is a rough estimate. Your counts set how many of them you tap.`]],
+    ['settings', 'Settings and sync',
+      [null, 'Sync keeps your devices the same through your own Google script.',
+        'Treat the sync link like a password.',
+        'Without sync, Make code copies everything. Paste it under Import on the other device. It’s also a backup.',
+        'More simulated runs give steadier numbers but take longer.',
+        'Everything is saved in this browser, and in your own Google script if sync is on. Nowhere else.']],
+    ['notmodeled', 'What isn’t simulated',
+      [null, 'Lynx Star, Kromak Statue, gilded W4 statues, World Quest 22, and Divine Challenges 14 and 17. If you have those, your real rates are a bit higher.']],
+  ];
   return [
-    h('section', { class: 'card prose' }, h('h2', {}, 'What this is'),
-      h('p', {}, 'A planner for Idle Obelisk Miner’s Archaeology. It keeps one account (levels, upgrades, fragments, banked time) and any number of stat builds, and simulates each build with the Arch optimizer’s engine.'),
-      h('p', {}, 'Times are in banked seconds: the Arch time a run uses up.'),
-      h('h3', {}, 'Reading the numbers'),
-      h('p', {}, 'The “±” after a number is its 95% range from the simulations. Every build is simulated on the same list of seeds, so the luck is the same for all of them and differences between builds are real.'),
-      h('h3', {}, 'Tapping crosshairs'),
-      h('p', {}, 'Each build has a Tapping crosshairs switch, on to begin with for the Stage push priority. It feeds the build’s rates, the optimizer, Upgrades and the Plan. Tap Set from my runs on a build to use your own count. The engine’s timing for crosshairs is a rough estimate, and gold ones are counted the way it counts auto-taps.'),
-      h('h3', {}, 'Not modeled'),
-      h('p', {}, 'The engine ignores Lynx Star, Kromak Statue, gilded W4 statues, World Quest 22 and Divine Challenges 14 and 17; if you have those, real rates are a bit higher.'),
-      h('h3', {}, 'Privacy'),
-      h('p', {}, 'Everything is saved in this browser. If you turn on sync, a copy is also saved to your own Google script, and nowhere else.')),
+    ...sections.map(([id, title, ...parts]) => {
+      const el = details(`how-${id}`, title, parts.map(([head, ...points]) => [head ? h('h3', {}, head) : null, bullets(points)]));
+      el.id = `how-${id}`;
+      el.classList.add('card', 'how');
+      return el;
+    }),
     h('section', { class: 'card prose' }, h('h2', {}, 'Credit'),
       h('p', {}, 'The simulation engine is from ',
         h('a', { href: 'https://github.com/lobogrande/IoM-Arch-Optimizer-Web', target: '_blank', rel: 'noopener' }, 'IoM Arch Optimizer'),
@@ -2498,7 +2584,6 @@ function helpTab() {
   ];
 }
 
-// ---- render --------------------------------------------------------------------------------
 function applyTheme() {
   const t = D().settings.theme;
   const root = document.documentElement;
