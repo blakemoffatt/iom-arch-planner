@@ -13,7 +13,7 @@ import { makeCode, readText } from '../src/codes.js';
 import { SimPool, Cancelled } from '../src/sim.js';
 import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
-import { nextTarget, targetOf, planContext, planLegs, planToLevel, HORIZON_CAP } from '../src/target.js';
+import { nextTarget, targetOf, planContext, planLegs, planToLevel, HORIZON_CAP, SWITCH_MIN } from '../src/target.js';
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
 import { effects } from '../src/effects.js';
@@ -854,7 +854,7 @@ function rankTable(b, rows, c, ctx) {
   const cell = (f) => (f ? h('td', { class: tone(f.gain, f.clear && !(abs && absTiny(f.abs))) }, abs ? absText(f.abs) : pctText(f.gain)) : h('td', { class: 'num muted' }, '–'));
   // Goal gained per `unit` of the currency: % of the rate, or the amount per 1,000 sec.
   const valueCell = (r) => {
-    if (metric.type === 'reach') return h('td', { class: 'num' }, fmt(r.perCost * unit * 100, 2));
+    if (metric.type === 'reach') return h('td', { class: tone(r.perCost, r.clearGain || r.clearLoss) }, pctText(r.perCost * unit));
     const f = r.fx && r.fx[goalKey];
     const clear = r.clearGain || r.clearLoss;
     if (abs && f) { const v = f.abs / r.cost.amount * unit; return h('td', { class: tone(v, clear && !absTiny(v)) }, absText(v)); }
@@ -870,22 +870,24 @@ function rankTable(b, rows, c, ctx) {
   const head = h('tr', {}, h('th', {}, isStat ? 'Stat' : 'Upgrade'),
     isStat ? null : h('th', { class: 'num' }, 'Cost'),
     fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, FX_LABEL[k])),
-    metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord) : null,
-    isStat ? null : h('th', { class: 'num goal value' }, `${metric.type === 'reach' ? 'Stage' : goalWord}/${fmt(unit)}`));
+    metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord, h('br'), 'chance') : null,
+    isStat ? null : h('th', { class: 'num goal value' }, metric.type === 'reach' ? 'Chance' : goalWord, h('br'), `/${fmt(unit)}`));
 
   const body = shown.map((r) => h('tr', {
     class: 'tap' + rowCls(r) + (r.locked ? ' locked' : ''),
     onclick: () => rankDetail(r, b, ctx, { unit, cur, best }),
   },
   h('td', { class: 'rt-name' }, isStat ? STAT_LABELS[r.stat] : nameEl(r.id),
-    h('span', { class: 'muted' }, ` ${r.from}→${r.to}`),
+    h('div', { class: 'muted' }, `${r.from}→${r.to}`),
     r.locked ? h('span', { class: 'chip chip-muted' }, `Stage ${r.locked}`) : null),
   isStat ? null : costCell(r),
   fxKeys.map((k) => cell(r.fx && r.fx[k])),
-  metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : 'muted'}` }, fmt(r.gain * 100, 2)) : null,
+  metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : r.clearLoss ? 'bad' : 'muted'}` }, `${r.gain > 0.00005 ? '+' : ''}${pctText(r.gain)}`) : null,
   isStat ? null : valueCell(r)));
 
   return foldSub(`rank-${c}-${b.id}`, 'rt', [h('h3', {}, b.name), h('span', { class: 'muted tiny' }, GOALS[b.goal].label)],
+    metric.type === 'reach' ? h('p', { class: 'muted small' }, 'Your chance to reach ', h('strong', {}, goalWord), ' is ',
+      h('strong', {}, `${fmt(rows[0].result.base * 100, 1)}% per run`), ' now. The chance column is how many percentage points each option adds to that.') : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'rank-table' }, h('thead', {}, head), h('tbody', {}, body))),
     rows.length > 5 ? h('div', { class: 'rt-foot tiny muted' }, h('button', { class: 'link tiny', onclick: () => {
       const k = `${b.id}:${c}`; rank.all.has(k) ? rank.all.delete(k) : rank.all.add(k); render();
@@ -1232,23 +1234,27 @@ function pathTable(res, chosen) {
   const show = toGoal ? res.paths.slice(0, 5) : res.paths.slice();
   if (!show.includes(chosen)) show.push(chosen);
   const short = { com: 'Common', rare: 'Rare', epic: 'Epic', floor: 'Stage' };
-  const cols = res.keys.length + 2;
+  const goalIn = (r) => (Number.isFinite(r.goalAt.avg) ? secs(r.goalAt.avg) : 'not earned');
   return h('div', { class: 'table-wrap' }, h('table', { class: 'cmp-table path-table' },
-    h('thead', {}, h('tr', {}, h('th', { class: 'num' }, toGoal ? 'Goal in' : 'Overall'),
-      res.keys.map((k) => h('th', { class: 'num' }, short[k])), h('th', { class: 'num' }, toGoal ? 'Level' : `Level ${res.level} in`))),
-    show.map((r) => h('tbody', { class: (r === best ? 'best ' : '') + (r === chosen ? 'chosen' : ''),
+    h('thead', {}, h('tr', {}, h('th', {}, 'Path'), h('th', {}, toGoal ? 'Idol goal in' : 'Overall'),
+      res.keys.map((k) => h('th', {}, short[k])), h('th', {}, toGoal ? 'Level' : `Level ${res.level} in`),
+      goal && !toGoal ? h('th', {}, 'Idol goal in') : null)),
+    h('tbody', {}, show.map((r) => h('tr', { class: (r === best ? 'best ' : '') + (r === chosen ? 'chosen' : ''),
       onclick: () => { planState.chosen = r.id; render(); } },
-      h('tr', { class: 'path-head' }, h('td', { colSpan: cols },
+      h('td', { class: 'path-name' },
         h('button', { type: 'button', class: 'link path-pick', 'aria-pressed': r === chosen ? 'true' : 'false' }, pathName(r)),
-        r === best ? h('span', { class: 'chip chip-ok' }, 'Best') : null,
-        h('div', { class: 'muted tiny' }, [
-          r.legs.length > 1 ? `Switch at ${r.legs.slice(0, -1).map((l) => secs(l.to)).join(' and ')}` : null,
-          toGoal && r !== best ? `${secs(r.goalAt.avg - best.goalAt.avg)} slower` : null,
-          goal && !toGoal ? (Number.isFinite(r.goalAt.avg) ? `Idol goal in ${secs(r.goalAt.avg)}` : 'Idol goal not earned') : null,
-        ].filter(Boolean).join(' · ')))),
-      h('tr', {}, h('td', { class: 'num strong' }, toGoal ? secs(r.goalAt.avg) : valText('', r.score)),
-        res.keys.map((k) => h('td', { class: 'num' }, valText(k, r.value[k]))),
-        h('td', { class: 'num' }, toGoal ? r.plan.end.level : Number.isFinite(r.levelAt) ? secs(r.levelAt) : 'never'))))));
+        r === best ? h('span', { class: 'chip chip-ok' }, 'Best') : null),
+      h('td', { class: 'num strong' }, toGoal ? goalIn(r) : valText('', r.score)),
+      res.keys.map((k) => h('td', { class: 'num' }, valText(k, r.value[k]))),
+      h('td', { class: 'num' }, toGoal ? r.plan.end.level : Number.isFinite(r.levelAt) ? secs(r.levelAt) : 'never'),
+      goal && !toGoal ? h('td', { class: 'num' }, goalIn(r)) : null)))));
+}
+
+/** Why the best path isn't the one with the highest Overall: a switch has to win by enough. */
+function marginNote(res) {
+  const [best, ...rest] = res.paths;
+  if (res.aim === 'goal' || !rest.some((r) => r.score > best.score)) return null;
+  return h('p', { class: 'muted small' }, `${pathName(best)} is still Best: switching builds has to add at least ${fmt(SWITCH_MIN * 100, 2)}% to be worth it, since less than that could be luck.`);
 }
 
 /** Which builds a plan assumes you tap crosshairs on, or null. */
@@ -1357,7 +1363,7 @@ function planTab() {
   const paths = res.paths.length > 1 ? h('section', { class: cls }, h('h2', {}, 'Paths compared'),
     h('p', { class: 'muted small' }, res.aim === 'goal' ? 'Each path runs until you have the fragments for your idols (on average). The % is how much faster you’d earn each by then. Tap one to see its timeline.'
       : `Gains over the next ${secs(res.horizon)}. Tap one to see its timeline.`),
-    pathTable(res, chosen),
+    pathTable(res, chosen), marginNote(res),
     details('target-help', 'How this is worked out',
       res.aim === 'goal' ? h('p', { class: 'small' }, `Your idol goal is close, so the quickest path to it wins. It tries saving from the start on each build, and buying upgrades for the first ${secs(res.horizon)} before saving on whichever build finishes soonest. Upgrades on the way are chosen for what they add to the fragments your idols need, and paid for with the others while you save. Level-ups and their stat points on the way are counted. A switch has to be at least 0.75% quicker to be suggested.`) : null,
       res.aim === 'goal' ? null : h('p', { class: 'small' }, `It tries each build on its own, and switching between them partway. Each timeline runs to that path’s own level-up, since that’s when your builds need optimizing again, or to the end of your bank if that’s sooner. To compare them fairly, the gains are all over the same time: long enough for the best path to reach level ${res.level}. A switch has to win by at least 0.75% to be suggested, since less is about the noise.`),

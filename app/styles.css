@@ -315,10 +315,6 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .why ul { margin: 0 0 4px; padding-left: 1.4em; }
 .why li { margin: 1px 0; }
 @media (max-width: 420px) {
-  .rank-table { font-size: .76rem; }
-  .rank-table th, .rank-table td { padding-left: 2px; padding-right: 2px; }
-  .rank-table td.rt-name { font-size: .78rem; }
-  .rank-table td.num { width: auto; }
   .rt .table-wrap { margin: 0 -10px; }
 }
 
@@ -351,9 +347,7 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
 .fold-card > summary::before { content: '▶'; font-size: .7rem; color: var(--muted); margin-right: 8px; }
 .fold-card[open] > summary::before { content: '▼'; }
 .fold-card:not([open]) > summary { margin-bottom: 0; }
-/* Column headings centred over their numbers (the name column stays left) */
 .rank-table th, .rank-table th.num { text-align: center; }
-.rank-table th:first-child { text-align: left; }
 .rank-table tr.locked td { opacity: .65; }
 /* Folding sections inside a card (each build under an upgrade tier) */
 .fold-sub > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
@@ -389,12 +383,29 @@ label.check.muted { opacity: .55; }
 /* Plan: one recommendation, then the paths behind it */
 .target-kicker { margin: 0 !important; }
 .card h2.target-title { font-size: 1.3rem; margin: 0 0 4px; }
-.path-table tbody { cursor: pointer; }
-.path-table td.num, .path-table th.num { text-align: right; }
-.path-table th.num { font-size: .75rem; color: var(--muted); }
-.path-table .path-head td { border-bottom: 0; padding: 9px 6px 0 10px; }
-.path-table tbody.best td { background: var(--ok-soft); }
-.path-table tbody.chosen { box-shadow: inset 3px 0 0 var(--accent); }
-.path-table tbody.chosen td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
-.path-table .path-pick { padding: 0; text-align: left; font-weight: 700; }
+.path-table tbody tr { cursor: pointer; }
+.path-table tr.best td { background: var(--ok-soft); }
+.path-table tr.chosen td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.path-table .path-pick { padding: 0; margin: 0; width: auto; text-align: center; font-weight: 700; }
+.path-table .path-name .chip { display: block; width: fit-content; margin: 4px auto 0; }
 .path-table td.strong { font-weight: 700; }
+
+/* Roomy tables (Upgrades, Plan paths): everything centred both ways. Wider than a phone, so they
+   scroll sideways, with the name column staying put. */
+.rank-table:not(.detail), .path-table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; }
+.rank-table th, .rank-table td, .rank-table th.num, .rank-table td.num,
+.path-table th, .path-table td, .path-table td.num { text-align: center; vertical-align: middle; }
+.rank-table:not(.detail) th, .rank-table:not(.detail) td, .path-table th, .path-table td { padding: 12px 12px; }
+.rank-table:not(.detail) th, .path-table th { font-size: .82rem; line-height: 1.3; }
+.rank-table:not(.detail) td.num, .path-table td.num { width: auto; font-size: .92rem; }
+.rank-table td.rt-name { font-size: .88rem; line-height: 1.35; }
+.rank-table:not(.detail) th:first-child, .rank-table:not(.detail) td:first-child,
+.path-table th:first-child, .path-table td:first-child {
+  position: sticky; left: 0; z-index: 1; background: var(--card); width: 172px; min-width: 172px; max-width: 172px;
+  padding-left: 6px; padding-right: 6px; }
+.rank-table tr.buy td:first-child { background: var(--ok-soft); }
+.rank-table tr.best td:first-child { background: var(--accent-soft); }
+.rank-table tr.both td:first-child { background: var(--gold-soft); }
+.path-table tr.best td:first-child { background: var(--ok-soft); }
+/* (Not see-through: the other columns slide under it.) */
+.rank-table tr.locked td:first-child { opacity: 1; color: var(--muted); }
