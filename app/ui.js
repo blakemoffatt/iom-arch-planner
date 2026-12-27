@@ -13,7 +13,7 @@ import { makeCode, readText } from '../src/codes.js';
 import { SimPool, Cancelled } from '../src/sim.js';
 import { buildRates } from '../src/rates.js';
 import { rank as rankAll, byCurrency, goalMetric } from '../src/roi.js';
-import { nextTarget, targetOf, planContext, planLegs, planToLevel, HORIZON_CAP, SWITCH_MIN } from '../src/target.js';
+import { nextTarget, targetOf, gemPick, GEM_LEVELS, planContext, planLegs, planToLevel, HORIZON_CAP, SWITCH_MIN } from '../src/target.js';
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
 import { effects } from '../src/effects.js';
@@ -66,8 +66,10 @@ const relRange = (half, value) => {
 
 /** The fragment types to show for an account: Legendary, Mythic and Divine only once they matter. */
 const shownFrags = (a) => fragsFor(a, IDOL_TYPES.filter((t) => shownIdols(a, t).some((i) => ((a.idol_goals || {})[i.id] | 0) > 0)));
-/** Holdings boxes: every fragment type shown, and Gems. */
-const holdingFields = (a) => h('div', { class: 'trio' }, [...shownFrags(a), 'gems'].map((k) => bigField(typeName(k), gameFrag(a.holdings[k] || 0),
+/** Gems are only shown as something you hold if you ask for it: Arch doesn't earn them. */
+const showGems = () => !!D().settings.showGems;
+/** Holdings boxes: every fragment type shown (and Gems if they're on; the Plan leaves them out). */
+const holdingFields = (a, { gems = showGems() } = {}) => h('div', { class: 'trio' }, [...shownFrags(a), ...(gems ? ['gems'] : [])].map((k) => bigField(typeName(k), gameFrag(a.holdings[k] || 0),
   (v) => setAcc(`${CURRENCY_LABELS[k]} held`, (x) => { x.holdings[k] = v; }), { decimals: k !== 'gems' })));
 /** A bulleted list. Items can be text, elements or arrays of them; empty ones are left out. */
 const bullets = (items, cls = '') => h('ul', { class: `bul ${cls}` }, items.filter((x) => x != null && x !== false && x !== '').map((x) => h('li', {}, x)));
@@ -872,7 +874,7 @@ function verdict(r) {
 function bought(row) {
   const a = D().account;
   const c = row.cost;
-  const short = (a.holdings[c.currency] || 0) < c.amount;
+  const short = (c.currency !== 'gems' || showGems()) && (a.holdings[c.currency] || 0) < c.amount;
   const label = `Bought ${upgradeLabel(row.id)} ${row.to}`;
   change(label, (d) => {
     d.account.upgrade_levels[row.id] = row.to;
@@ -919,6 +921,7 @@ function rankTable(b, rows, c, ctx) {
   const goalWord = metric.type === 'reach' ? `Stage ${metric.floor}` : metric.label;
   const best = rows.find((r) => r.clearGain && !r.locked);
   const buy = stale ? null : isStat ? (res.unassigned > 0 ? best : null)
+    : c === 'gems' && !showGems() ? null
     : rows.find((r) => r.clearGain && !r.locked && (a.holdings[c] || 0) >= r.cost.amount);
   const showAll = rank.all.has(`${b.id}:${c}`);
   const shown = showAll ? rows : rows.slice(0, 5);
@@ -934,7 +937,7 @@ function rankTable(b, rows, c, ctx) {
   };
 
   const have = a.holdings[c] || 0;
-  const costCell = (r) => h('td', { class: 'num cost' + (have >= r.cost.amount ? '' : ' muted') },
+  const costCell = (r) => h('td', { class: 'num cost' + (have >= r.cost.amount || (c === 'gems' && !showGems()) ? '' : ' muted') },
     c === 'gems' ? fmt(r.cost.amount) : fmt(r.cost.amount, 2));
   // Highlights: best value overall (blue), the best one you can afford now (green), or both (gold).
   const rowCls = (r) => (r === best && r === buy ? ' both' : r === buy ? ' buy' : r === best ? ' best' : '');
@@ -987,7 +990,7 @@ async function rankDetail(r, b, ctx, { unit, cur, best }) {
   const look = (r.lookahead || []).filter((x) => x.clearGain && x.perCost > Math.max(0, r.perCost)
     && x.perCost >= (best ? best.perCost : 0) / 4);
   const body = h('div', {},
-    bullets(isStat ? ['1 stat point'] : [cost(r.cost), wait === 0 ? 'Affordable now'
+    bullets(isStat ? ['1 stat point'] : [cost(r.cost), r.cost.currency === 'gems' && !showGems() ? null : wait === 0 ? 'Affordable now'
       : Number.isFinite(wait) ? `Affordable in ${secs(wait)} on ${b.name}` : 'Not affordable yet']),
     h('table', { class: 'rank-table detail' },
       h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', { class: 'num' }, 'Change'), h('th', { class: 'num' }, 'Range'), h('th', { class: 'num' }, 'Per 1,000 sec'))),
@@ -1040,9 +1043,9 @@ function rankTab() {
     const isStat = c === 'stat';
     const title = isStat ? 'Stat Points' : c === 'gems' ? typeName(c, 'Gem Upgrades') : typeName(c, `${CURRENCY_LABELS[c]} Upgrades`);
     const have = isStat ? (anyPoint ? 'points to place' : 'next point')
-      : c === 'gems' ? fmt(a.holdings[c] || 0) : held(a.holdings[c]);
+      : c === 'gems' ? (showGems() ? fmt(a.holdings[c] || 0) : null) : held(a.holdings[c]);
     return foldCard(`rank-${c}`, stale ? 'stale' : '',
-      [h('h2', {}, title), h('span', { class: 'have' }, have)],
+      [h('h2', {}, title), have === null ? null : h('span', { class: 'have' }, have)],
       builds.filter((b) => groupsBy[b.id].has(c)).map((b) => rankTable(b, groupsBy[b.id].get(c), c,
         { a, res: results[b.id], rates: stale ? null : rank.rates, stale })));
   });
@@ -1070,7 +1073,7 @@ const planBuilds = (d) => { const bs = d.builds.filter((b) => !b.noPlan); return
 const planIdols = (d) => d.settings.planIdols !== false;
 const planGoals = (a, d) => (planIdols(d) ? a.idol_goals : {});
 const planKey = (a, d) => [planBuilds(d).map((b) => `${b.id}:${b.goal}:${getPool().prepare(buildState(a, b)).hash}`).join(','),
-  planKeys(d).join('+'), a.banked_seconds, a.current_exp, JSON.stringify(a.holdings), JSON.stringify(a.upgrade_levels), a.arch_level,
+  planKeys(d).join('+'), a.banked_seconds, a.current_exp, JSON.stringify({ ...a.holdings, gems: 0 }), JSON.stringify(a.upgrade_levels), a.arch_level,
   a.current_max_floor, JSON.stringify([planGoals(a, d), a.idols, a.idol_costs, a.obelisk_level])].join('|');
 
 async function runPaths(key, a, d) {
@@ -1290,6 +1293,23 @@ function lockedNote(o) {
       bullets([h('b', {}, `Cost: ${cost(r.cost)}`), ...fxItems(r.fx, b.goal)], 'fx'))));
 }
 
+/** A gem upgrade that beats anything the plan buys, until it's dismissed or the tips are off. */
+function gemNote(o, res, fresh) {
+  const r = fresh && D().settings.gemTips !== false ? gemPick(o, res) : null;
+  if (!r) return null;
+  const id = `${r.id}:${r.to}`;
+  if (D().settings.gemSkip === id || (D().account.upgrade_levels[r.id] | 0) !== r.from) return null;
+  return h('section', { class: 'card gem-tip' },
+    h('h3', {}, typeName('gems', 'Worth your gems? '), info('Gem upgrades', `These levels together add more than any one fragment upgrade in this plan, and more than your next stat point.`,
+      'Digging doesn’t earn gems, so the plan never spends them. It’s your call whether they’re better used elsewhere.', 'You can turn these tips back on in Settings.')),
+    h('strong', {}, nameEl(r.id), ` ${r.from}→${r.to}`),
+    bullets([h('b', {}, `Cost: ${cost(r.cost)}`), ...fxItems(r.fx, o.legs[0].build.goal)], 'fx'),
+    h('div', { class: 'row' },
+      h('button', { class: 'small-btn', onclick: () => bought(r) }, 'Bought'),
+      h('button', { class: 'secondary small-btn', onclick: () => change('Gem tip dismissed', (d) => { d.settings.gemSkip = id; }) }, 'Dismiss')),
+    h('button', { class: 'link', onclick: () => change('Gem tips off', (d) => { d.settings.gemTips = false; }) }, 'Don’t suggest gem upgrades'));
+}
+
 /** What each ticked fragment counts for, as a list: "Common 12%", "Legendary 0% (from stage 17)". */
 const weightItems = (a, res) => res.keys.filter((k) => k !== 'floor').map((k) => {
   const at = upgradesFrom(a, k);
@@ -1353,7 +1373,7 @@ function planTab() {
     h('div', { class: 'grid2' },
       bankField('Banked seconds', a.banked_seconds, (v) => setAcc('Banked seconds', (x) => { x.banked_seconds = v; })),
       expField(a)),
-    holdingFields(a),
+    holdingFields(a, { gems: false }),
     h('div', { class: 'field' }, h('h3', {}, 'What counts ', info('What counts', 'The plan improves everything ticked here.', 'Each fragment counts by how much of your upgrading it pays for.', 'Exp counts through the stat point the next level gives.')),
       h('div', { class: 'checks' }, idolGoals(a).length ? h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: planIdols(d),
@@ -1391,7 +1411,7 @@ function planTab() {
     h('p', { class: 'target-how' }, pathHow(best)),
     tapNote(best.legs.map((l) => d.builds.find((x) => x.id === l.build.id) || l.build)),
     bullets(whyPath(a, res), 'why small'),
-    lockedNote(best)));
+    lockedNote(best)), gemNote(best, res, fresh));
 
   // Timeline for the chosen path.
   const p = craftsOf(chosen, a), end = Math.round(pathEnd(chosen));
@@ -2097,17 +2117,26 @@ function numberField(label, value, onSet, { step = 1, min = 0, help = null, deci
 /** "120k", "1.5k" or "120,000" as a number, or NaN. */
 const readK = (text) => Math.round(readNum(text));
 
-/** A box for banked seconds: takes "120k", and has a k button since a phone's number pad has no k. */
+/** A box for banked seconds: takes "120k", and offers it for a typed 120 since a phone's number pad has no k. */
 function bankInput(value, { onInput = null, onChange = null } = {}) {
   const input = h('input', { type: 'text', inputmode: 'decimal', autocomplete: 'off', value: withCommas(value) });
-  const k = h('button', { type: 'button', class: 'secondary k-btn', 'aria-label': 'Thousand: turns 120 into 120,000', onclick: () => {
-    const x = readK(input.value);
-    if (!(x > 0) || x >= 1000) return;   // already in full
-    input.value = withCommas(Math.round(readNum(input.value) * 1000));
+  // Offered only while a short number is being typed, and says what you'd get: "114" → "114,000?"
+  const full = () => { const x = readNum(input.value); return x >= 100 && x < 1000 ? Math.round(x * 1000) : null; };
+  const offer = () => {
+    const x = document.activeElement === input && input.value !== shown ? full() : null;
+    k.hidden = x === null;
+    if (x !== null) k.textContent = `Make it ${withCommas(x)}`;
+  };
+  const shown = withCommas(value);
+  const k = h('button', { type: 'button', class: 'k-btn', hidden: true, onclick: () => {
+    if (full() === null) return;
+    input.value = withCommas(full());
     input.dispatchEvent(new Event('input'));
     // Still being typed in: it's saved when you leave the box, like any other.
     if (document.activeElement !== input) input.dispatchEvent(new Event('change'));
-  } }, 'k');
+  } });
+  input.addEventListener('input', offer);
+  input.addEventListener('blur', () => { k.hidden = true; });
   // Pressing it mustn't take you out of the box first: that saves, and redraws the page under your finger.
   k.addEventListener('pointerdown', (e) => e.preventDefault());
   k.addEventListener('mousedown', (e) => e.preventDefault());
@@ -2140,7 +2169,7 @@ function goPlan() {
 /** One field at a time: level, EXP, floor, banked seconds, fragments. Then saves and plans. */
 function checkIn() {
   const a = D().account;
-  const holdKeys = [...shownFrags(a), ...(a.holdings.gems > 0 ? ['gems'] : [])];
+  const holdKeys = [...shownFrags(a), ...(showGems() ? ['gems'] : [])];
   const v = { level: a.arch_level, exp: a.current_exp || 0, floor: a.current_max_floor, banked: a.banked_seconds || 0,
     ...Object.fromEntries(holdKeys.map((k) => [k, a.holdings[k] || 0])) };
   const steps = [
@@ -2444,6 +2473,11 @@ function settingsTab() {
         h('select', { onchange: (e) => change('Theme', (dd) => { dd.settings.theme = e.target.value; }, { quiet: true }) },
           [['dark', 'Dark'], ['light', 'Light'], ['auto', 'Auto (follow the phone)']].map(([v, l]) =>
             h('option', { value: v, selected: (d.settings.theme || 'dark') === v }, l))))),
+    h('section', { class: 'card' }, h('h2', {}, typeName('gems')),
+      checkRow('Show Gems in Holdings', showGems(), (on) => change(`Gems ${on ? 'shown' : 'hidden'}`, (dd) => { dd.settings.showGems = on; }, { quiet: true }),
+        { help: 'Upgrades then marks the gem upgrades you can afford' }),
+      checkRow('Suggest gem upgrades on the Plan', d.settings.gemTips !== false, (on) => change(`Gem tips ${on ? 'on' : 'off'}`, (dd) => { dd.settings.gemTips = on; dd.settings.gemSkip = null; }, { quiet: true }),
+        { help: 'Only when one beats everything else in the plan' })),
     h('section', { class: 'card' }, h('h2', {}, 'Simulation'),
       h('label', { class: 'field' }, h('span', {}, 'Runs for build rates'), seedsSel('rateSeeds', [10000, 20000, 50000])),
       h('label', { class: 'field' }, h('span', {}, 'Most runs per comparison (rankings, planner, optimizer)'), seedsSel('maxSeeds', [10000, 20000, 40000])),
@@ -2485,7 +2519,7 @@ function helpTab() {
     ['account', 'Account',
       ['Your numbers', 'Tap any number to change it. A dotted line under it means it’s editable.',
         'Check In goes through your level, Exp, stage, banked time and fragments one at a time.',
-        'For banked seconds, type 120k, or type 120 and tap k.'],
+        'For banked seconds over 100,000, type the thousands the game shows, like 120, then tap “Make it 120,000”.'],
       ['Fragments', 'Legendary shows from max stage 12, Mythic from 20 and Divine from 50.',
         'They show sooner if you hold some or have an idol goal that needs them.'],
       ['Idols', 'Enter how many of each you own, crafted or from tokens.',
@@ -2531,6 +2565,9 @@ function helpTab() {
         'A level counts for the stat point it gives.',
         'A dash means a fragment is too rare to measure.',
         `A switch has to win by at least ${fmt(SWITCH_MIN * 100, 2)}%, since less could be luck.`],
+      ['Gems', 'The plan never spends them, since digging doesn’t earn any.',
+        `It suggests a gem upgrade only when the next ${GEM_LEVELS} levels beat any one fragment upgrade in the plan and your next stat point.`,
+        'Dismiss hides that one. Settings turns the tips off, and can show Gems in Holdings.'],
       ['Idol goals', 'A goal comes first when it’s within about 3 levels’ time. Until then, fragment gain does.',
         'Crafts are random picks, so amounts are averages. Idol Tokens aren’t counted.']],
     ['active', 'Active mode',

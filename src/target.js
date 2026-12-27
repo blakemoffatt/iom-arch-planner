@@ -15,8 +15,8 @@
 // For a goal that's far off, fragment gain comes first: over that long, upgrades pay for themselves.
 import { plan, ratesOf } from './planner.js';
 import { buildState } from './account.js';
-import { expToNext, FRAG_KEYS, fragsFor } from './gamedata.js';
-import { rank } from './roi.js';
+import { expToNext, FRAG_KEYS, fragsFor, UPGRADE_IDS, UPGRADE_COST_DATA, upgradeLock, upgradeCap } from './gamedata.js';
+import { rank, costRange } from './roi.js';
 import { effects } from './effects.js';
 import { rate, COL } from './stats.js';
 import { idolGoals } from './idols.js';
@@ -39,6 +39,7 @@ const sum = (xs) => xs.reduce((s, x) => s + x, 0);
  * so paths that start the same way cost almost nothing extra.
  */
 export async function planContext(pool, account, builds, { keys = fragsFor(account), rateSeeds, maxSeeds } = {}) {
+  account = { ...account, holdings: { ...account.holdings, gems: 0 } };   // plans never spend gems (see gemPick)
   const floor = (account.current_max_floor | 0) + 1;
   const memo = new Map();
   const once = (k, fn) => { if (!memo.has(k)) memo.set(k, fn()); return memo.get(k); };
@@ -423,7 +424,43 @@ export async function nextTarget(pool, account, builds, { bank, rateSeeds, maxSe
     }
     paths = out;
   }
-  return { horizon, level: L, levelAt, keys, valuers, weights: ctx.weights, tooRare: ctx.tooRare, point: ctx.point, pointValue, aim, goal, paths, tried };
+  return { horizon, level: L, levelAt, keys, valuers, weights: ctx.weights, tooRare: ctx.tooRare, point: ctx.point, pointValue, aim, goal, paths, tried, gems: await gemUpgrades(ctx) };
+}
+
+/** Gem upgrades are looked at this many levels at a time: one level is too small to weigh up. */
+export const GEM_LEVELS = 5;
+
+/** What the next few levels of each gem upgrade would add, valued the way everything else in a plan is. */
+async function gemUpgrades(ctx) {
+  const { pool, account, keys, valuers, statsNow, weights, floor, maxSeeds, pointValue } = ctx;
+  const out = [];
+  for (const id of UPGRADE_IDS.filter((x) => UPGRADE_COST_DATA[x].currency === 'gems' && !upgradeLock(x, account))) {
+    const from = account.upgrade_levels[id] | 0, to = Math.min(from + GEM_LEVELS, upgradeCap(id, account));
+    const cost = to > from ? costRange(id, from, to, account) : null;
+    if (!cost) continue;
+    const acc = { ...account, upgrade_levels: { ...account.upgrade_levels, [id]: to } };
+    const by = new Map(), fx = {};
+    for (const k of new Set(['xp', ...keys])) {
+      const v = valuers[k], on = { ...v, stats: statsNow[v.id] };
+      if (!by.has(v.id)) by.set(v.id, await effects(pool, buildState(account, on), buildState(acc, on), maxSeeds, floor));
+      const e = by.get(v.id), gain = k === 'floor' ? e.reach.diff : e[k].rel ?? 0, half95 = k === 'floor' ? e.reach.half95 : e[k].relHalf95 ?? 0;
+      fx[k] = { gain, half95, clear: Math.abs(gain) > half95 };
+    }
+    const part = (k) => (fx[k].clear ? fx[k].gain : 0);
+    const gain = sum(keys.map((k) => (k === 'floor' ? 1 : weights[k]) * part(k))) + part('xp') * pointValue;
+    out.push({ kind: 'upgrade', id, from, to, cost, fx, gain, perCost: gain / cost.amount });
+  }
+  return out;
+}
+
+/**
+ * The gem upgrade worth pointing out, or null: its next few levels add more than any upgrade the
+ * path buys with fragments, and more than the next level's stat point. Paths never spend gems
+ * themselves, since digging doesn't earn them and the rest of the game needs them too.
+ */
+export function gemPick(path, res) {
+  const bar = Math.max(0, res.pointValue, ...path.plan.steps.filter((s) => s.type === 'buy').map((s) => s.gain));
+  return (res.gems || []).filter((x) => x.gain > bar).sort((x, y) => y.perCost - x.perCost)[0] || null;
 }
 
 /** The most valuable thing the best path gets you: the idols, the level, or an upgrade. */

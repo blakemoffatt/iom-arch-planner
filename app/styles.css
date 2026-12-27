@@ -413,7 +413,6 @@ label.check.muted { opacity: .55; }
 /* Banked seconds, with a k button for thousands */
 .with-k { display: flex; gap: 6px; }
 .with-k input { flex: 1; min-width: 0; }
-.with-k .k-btn { width: auto; flex: none; margin: 0; padding: 0 12px; }
 .tap-in { margin: 10px 0; }
 
 /* ---- The look: headings and numbers in a font close to the game's, colours for each fragment type ---- */
@@ -478,13 +477,10 @@ button { border-radius: 12px; font-weight: 600; font-size: 1.05rem; }
 .big-field input:focus { outline: none; border-bottom: 2px solid var(--accent); }
 .big-field .with-k { justify-content: center; align-items: center; position: relative; }
 .big-field .with-k input { flex: 0 1 auto; }
-.big-field .k-btn { position: absolute; right: 0; padding: 7px 13px; }
 .trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 14px; }
 .trio .big-field { margin: 8px 0; }
 .trio .big-field input { font-size: 1.45rem; }
 .grid2 .big-field input { font-size: 1.45rem; }
-.grid2 .big-field .with-k { padding-right: 40px; }
-.grid2 .big-field .k-btn { padding: 6px 10px; }
 .exp-bar { display: block; margin-top: 8px; }
 .exp-track { display: block; height: 10px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; margin-bottom: 4px; }
 .exp-track > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--t-epic)); }
@@ -601,3 +597,9 @@ td.num, .rate .num, .stat-fx, .log-line .num { font-family: var(--game); }
 .small { font-size: 1rem; }
 .tiny { font-size: .88rem; }
 .tab { font-size: 1.15rem; }
+.with-k { position: relative; }
+.with-k .k-btn { position: absolute; z-index: 5; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); width: auto; margin: 0; padding: 8px 14px; white-space: nowrap; box-shadow: 0 4px 14px rgb(0 0 0 / .45); }
+.gem-tip { border-color: var(--t-gems); }
+.gem-tip h3 { margin-top: 0; }
+.gem-tip > .link { display: block; margin: 8px auto 0; }
+.k-btn[hidden] { display: none; }

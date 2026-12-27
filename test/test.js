@@ -10,7 +10,7 @@ import { buildRates } from '../src/rates.js';
 import { rank, costRange, upgradeOptions, statOptions, byCurrency } from '../src/roi.js';
 import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
-import { nextTarget, targetOf, planContext, planLegs, planToLevel } from '../src/target.js';
+import { nextTarget, gemPick, targetOf, planContext, planLegs, planToLevel } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
 import { newFollow, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
 import { crosshairRate, useCounts, tapBoost, withTaps } from '../src/crosshairs.js';
@@ -377,6 +377,22 @@ await test('Legendary counts like any other fragment: rates, rankings, plans, Ac
   const e = finishEntry(snap, after, b, { banked: 10000, level: 80, exp: 500, holdings: { ...a.holdings, leg: 25 } });
   must(Math.abs(e.earned.leg - (25 - 30 + e.spent.leg)) < 1e-9 && e.spent.leg > 0, 'the Log counts what was spent');
   return { ok: true, detail: `Legendary weight ${(res.weights.leg * 100).toFixed(0)}%, first bought ${p.steps[i].name}` };
+});
+await test('Gems: a plan never spends them, and points out a gem upgrade only when it beats everything else', async () => {
+  const a = structuredClone(imported.lvl30_exp.account), b = newBuild('EXP build', 'exp', imported.lvl30_exp.stats, a);
+  a.holdings.gems = 1e6;
+  const res = await nextTarget(pool, a, [b], { bank: 20000, rateSeeds: 5000, maxSeeds: 5000 });
+  const row = (gain, perCost) => ({ id: 3, from: 0, to: 5, gain, perCost });
+  const pick = (gems, steps) => gemPick({ plan: { steps } }, { pointValue: 0.02, gems });
+  const buy = { type: 'buy', gain: 0.05 };
+  const g = res.gems[0], one = nextCost(g.id, a).amount;
+  return {
+    ok: res.gems.length > 0 && res.gems.every((x) => x.cost.currency === 'gems' && x.to > x.from && x.to - x.from <= 5) && g.cost.amount > one
+      && !res.paths.some((p) => p.plan.steps.some((s) => s.cost && s.cost.currency === 'gems'))
+      && pick([row(0.04, 1)], [buy]) === null && pick([row(0.01, 1)], []) === null
+      && pick([row(0.06, 1), row(0.07, 2)], [buy]).perCost === 2 && pick([], [buy]) === null,
+    detail: `${res.gems.map((x) => `#${x.id} ${x.from}→${x.to}: ${(100 * x.gain).toFixed(2)}% for ${Math.round(x.cost.amount)}`).join(', ')}; stat point ${(100 * res.pointValue).toFixed(2)}%`,
+  };
 });
 await test('Plans and tracked banks from before Legendary carry on with the three they started with', () => {
   const acc = { banked_seconds: 10000, arch_level: 30, current_exp: 100, holdings: { com: 5, rare: 0, epic: 0, leg: 2 }, upgrade_levels: {} };
