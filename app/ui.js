@@ -870,8 +870,8 @@ function rankTable(b, rows, c, ctx) {
   const head = h('tr', {}, h('th', {}, isStat ? 'Stat' : 'Upgrade'),
     isStat ? null : h('th', { class: 'num' }, 'Cost'),
     fxKeys.map((k) => h('th', { class: 'num' + (k === goalKey ? ' goal' : '') }, FX_LABEL[k])),
-    metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord, h('br'), 'chance') : null,
-    isStat ? null : h('th', { class: 'num goal value' }, metric.type === 'reach' ? 'Chance' : goalWord, h('br'), `/${fmt(unit)}`));
+    metric.type === 'reach' ? h('th', { class: 'num goal' }, goalWord) : null,
+    isStat ? null : h('th', { class: 'num goal value' }, metric.type === 'reach' ? 'Stage' : goalWord, h('br'), `/${fmt(unit)}`));
 
   const body = shown.map((r) => h('tr', {
     class: 'tap' + rowCls(r) + (r.locked ? ' locked' : ''),
@@ -882,12 +882,10 @@ function rankTable(b, rows, c, ctx) {
     r.locked ? h('span', { class: 'chip chip-muted' }, `Stage ${r.locked}`) : null),
   isStat ? null : costCell(r),
   fxKeys.map((k) => cell(r.fx && r.fx[k])),
-  metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : r.clearLoss ? 'bad' : 'muted'}` }, `${r.gain > 0.00005 ? '+' : ''}${pctText(r.gain)}`) : null,
+  metric.type === 'reach' ? h('td', { class: `num ${r.clearGain ? 'good' : r.clearLoss ? 'bad' : 'muted'}` }, pctText(r.gain)) : null,
   isStat ? null : valueCell(r)));
 
   return foldSub(`rank-${c}-${b.id}`, 'rt', [h('h3', {}, b.name), h('span', { class: 'muted tiny' }, GOALS[b.goal].label)],
-    metric.type === 'reach' ? h('p', { class: 'muted small' }, 'Your chance to reach ', h('strong', {}, goalWord), ' is ',
-      h('strong', {}, `${fmt(rows[0].result.base * 100, 1)}% per run`), ' now. The chance column is how many percentage points each option adds to that.') : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'rank-table' }, h('thead', {}, head), h('tbody', {}, body))),
     rows.length > 5 ? h('div', { class: 'rt-foot tiny muted' }, h('button', { class: 'link tiny', onclick: () => {
       const k = `${b.id}:${c}`; rank.all.has(k) ? rank.all.delete(k) : rank.all.add(k); render();
@@ -984,6 +982,7 @@ function rankTab() {
     ...cards,
     details('rank-help', 'How to read this',
       h('p', { class: 'small' }, 'Each row is one more level (or one stat point). The numbers are the change in each rate compared with your build now: as a %, or (Amount gained) as the extra Exp or fragments per 1,000 sec. Green or red means it’s clear of the noise; grey means it isn’t. Tap a row for its 95% ranges. Every option runs on the same simulated runs as your build, so luck cancels out.'),
+      h('p', { class: 'small' }, 'On a Stage push build, the Stage column is how many percentage points the option adds to your chance of reaching that stage on a run.'),
       h('p', { class: 'small' }, 'Rows are sorted by the last column: the build’s priority gained per 100 (or 10, or 1) fragments spent. So a cheap upgrade with a small gain can rank above an expensive one with a bigger gain. It’s better value for the fragments.'),
       h('p', { class: 'small' }, 'Highlights: blue is the best value for the fragments, whether or not you can afford it yet. Green is the best value among what you can afford right now (a fallback, not a recommendation over saving for the blue one). Gold means the best value is affordable now: buy that one. Grey costs are more than you have.'),
       h('p', { class: 'small' }, '“Unclear” means it couldn’t be told apart from no change within the run limit. “Negligible” means it’s too small to matter next to the best option in that currency.'),
