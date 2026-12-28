@@ -2,7 +2,7 @@
 import * as store from './store.js';
 import {
   STATS, STAT_LABELS, GOALS, CURRENCY_LABELS, BLOCK_IDS, EXTERNAL_UI_GROUPS,
-  UPGRADE_IDS, UPGRADE_COST_DATA, upgradeName, upgradeLabel, statEffects, upgradeCap, upgradeLock, nextCost, statBudget, statCaps, expToNext,
+  UPGRADE_IDS, upgradeCurrency, upgradeName, upgradeLabel, statEffects, upgradeCap, upgradeLock, nextCost, statBudget, statCaps, expToNext,
   FRAG_KEYS, fragsFor, upgradesFrom,
 } from '../src/gamedata.js';
 import {
@@ -2469,16 +2469,21 @@ function upgradesCard(a) {
     if (lock && !(a.upgrade_levels[id] > 0)) locked.push([id, lock]); else open.push(id);
   }
   const setLvl = (id, v) => setAcc(`${upgradeLabel(id)} level ${v}`, (x) => { x.upgrade_levels[id] = v; });
-  // By what the next level costs, as on the Upgrades tab.
-  const typeOf = (id) => (nextCost(id, a) || UPGRADE_COST_DATA[id]).currency;
+  const row = (id) => {
+    const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
+    return h('div', { class: 'upg' },
+      h('div', { class: 'upg-name' }, nameEl(id),
+        h('div', { class: 'muted small' }, nc ? `Next: ${cost(nc)}` : 'Maxed')),
+      stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id), cap }));
+  };
+  // Upgrade ids run in the game's own order: Gems first, then by the stage each one opens at.
+  const byType = !!D().settings.upgradesByType;
+  const typeOf = (id) => upgradeCurrency(id, a);
+  const groups = ['gems', ...FRAG_KEYS].map((c) => [c, open.filter((id) => typeOf(id) === c)]).filter(([, ids]) => ids.length);
   return foldCard('acc-upgrades', '', h('h2', {}, 'Upgrades'),
-    CURRENCY_ORDER.filter((c) => open.some((id) => typeOf(id) === c)).map((c) => foldSub(`acc-upg-${c}`, 'upgrades', h('h3', {}, typeName(c, c === 'gems' ? 'Gem' : null)), open.filter((id) => typeOf(id) === c).map((id) => {
-      const lvl = a.upgrade_levels[id] | 0, cap = upgradeCap(id, a), nc = nextCost(id, a);
-      return h('div', { class: 'upg' },
-        h('div', { class: 'upg-name' }, nameEl(id),
-          h('div', { class: 'muted small' }, nc ? `Next: ${cost(nc)}` : 'Maxed')),
-        stepper(lvl, (v) => setLvl(id, v), { max: cap, label: upgradeName(id), cap }));
-    }))),
+    checkRow('Sort by fragment type', byType, (on) => change(on ? 'Upgrades sorted by fragment type' : 'Upgrades in the game’s order', (d) => { d.settings.upgradesByType = on; }, { quiet: true })),
+    byType ? groups.map(([c, ids]) => foldSub(`acc-upg-${c}`, 'upgrades', h('h3', {}, typeName(c, c === 'gems' ? 'Gem' : null)), ids.map(row)))
+      : h('div', { class: 'upgrades' }, open.map(row)),
     locked.length ? details('acc-locked', `Locked upgrades (${locked.length})`,
       h('ul', { class: 'small muted' }, locked.map(([id, why]) => h('li', {}, `${upgradeLabel(id)}: ${why}`)))) : null);
 }
@@ -2559,7 +2564,8 @@ function helpTab() {
       ['Idols', 'Enter how many of each you own, crafted or from tokens.',
         'Enter the next craft cost as the game shows it. It tells the planner how many you’ve crafted.',
         'Set a Goal on an idol and the Plan works towards it.'],
-      ['Upgrades', 'Changing a level here doesn’t touch your fragments. To spend them, buy from Upgrades or Plan.'],
+      ['Upgrades', 'They’re in the same order as in game. Tick Sort by fragment type to group them by what they cost.',
+        'Changing a level here doesn’t touch your fragments. To spend them, buy from Upgrades or Plan.'],
       ['Cards and bonuses', 'Infernal cards need the Hades idol.', 'Divine cards need Ascension 1. Tier 4 cards need Ascension 2.',
         'Kromak Statue, World Quest 22 and Divine Challenges 14 and 17 show after Ascension 2.']],
     ['builds', 'Builds',

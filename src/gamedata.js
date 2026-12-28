@@ -170,3 +170,11 @@ export function nextCost(id, a) {
   if (lvl >= upgradeCap(id, a)) return null;
   return calculateUpgradeCost(id, lvl + 1, ascTier(a));
 }
+
+/** What an upgrade is paid with: its next level's cost, or its last one's once it's maxed (Unlock New
+ *  Ability costs a different fragment each level). */
+export function upgradeCurrency(id, a) {
+  const lvl = a.upgrade_levels[id] | 0, d = UPGRADE_COST_DATA[id];
+  const c = nextCost(id, a) || (lvl > 0 && calculateUpgradeCost(id, lvl, ascTier(a)));
+  return c ? c.currency : d.currency || d.costs[0].currency;
+}

@@ -1,6 +1,6 @@
 // Test page: app code vs Python reference (test/reference.json, test/fixtures/*.json).
 import { fromOptimizerExport, engineState, buildState, taps, tapShare, adoptLevels, accountDiffs, newBuild, unassigned } from '../src/account.js';
-import { upgradeName, expToNext, nextCost, upgradeLock, upgradeCap, statBudget, statCaps, nextStageUnlocks, fragsFor, upgradesFrom, UPGRADE_IDS, UPGRADE_COST_DATA } from '../src/gamedata.js';
+import { upgradeName, expToNext, nextCost, upgradeLock, upgradeCap, statBudget, statCaps, nextStageUnlocks, fragsFor, upgradesFrom, upgradeCurrency, UPGRADE_IDS, UPGRADE_COST_DATA } from '../src/gamedata.js';
 import { SimPool, compare, BLOCK } from '../src/sim.js';
 import { sums, rateDiff, reach } from '../src/stats.js';
 import { makeCode, readText } from '../src/codes.js';
@@ -377,6 +377,13 @@ await test('Legendary counts like any other fragment: rates, rankings, plans, Ac
   const e = finishEntry(snap, after, b, { banked: 10000, level: 80, exp: 500, holdings: { ...a.holdings, leg: 25 } });
   must(Math.abs(e.earned.leg - (25 - 30 + e.spent.leg)) < 1e-9 && e.spent.leg > 0, 'the Log counts what was spent');
   return { ok: true, detail: `Legendary weight ${(res.weights.leg * 100).toFixed(0)}%, first bought ${p.steps[i].name}` };
+});
+await test('Every upgrade has a type to be listed under, maxed or not, even one that costs a different fragment each level', () => {
+  const at = (get) => { const a = structuredClone(imported.lvl30_exp.account); for (const id of UPGRADE_IDS) a.upgrade_levels[id] = get(id, a); return a; };
+  const known = ['gems', 'com', 'rare', 'epic', 'leg', 'myth', 'div'];
+  const none = at(() => 0), max = at((id, a) => upgradeCap(id, a)), type = (lvl) => upgradeCurrency(8, at((id) => (id === 8 ? lvl : 0)));
+  return [none, max].every((a) => UPGRADE_IDS.every((id) => known.includes(upgradeCurrency(id, a))))
+    && [0, 1, 2, 3].map(type).join() === 'com,rare,epic,epic';
 });
 await test('Gems: a plan never spends them, and points out a gem upgrade only when it beats everything else', async () => {
   const a = structuredClone(imported.lvl30_exp.account), b = newBuild('EXP build', 'exp', imported.lvl30_exp.stats, a);
