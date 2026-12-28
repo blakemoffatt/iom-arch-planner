@@ -1,7 +1,7 @@
 """Writes data/validation.json: the two validation rows (HANDOFF.md 6.1) as results-log entries.
 
 Engine states only (no profile names). Usage:
-  python -I tools/make_validation_log.py ../IoM-Arch-Optimizer-Web/public ../arch-planner-handoff-2/saves
+  python -I tools/make_validation_log.py ../IoM-Arch-Optimizer-Web/public local/arch-planner-handoff-2/saves
 """
 import json, os, sys, copy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
