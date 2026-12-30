@@ -604,7 +604,7 @@ function buildCard(a, b) {
         stepper(b.stats[s] | 0, (v) => setStat(s, v), { max: caps[s], label: STAT_LABELS[s], cap: caps[s] })),
       h('div', { class: 'stat-fx' }, statEffects(a, s, b.stats[s] | 0).map((e) => h('div', {},
         `${e.name} ${effNum(e.per, e.pct)} `, h('span', { class: 'muted' }, `(${effNum(e.total, e.pct)})`))))))),
-    ratesEl,
+    foldSub(`rates-${b.id}`, 'upgrades', h('h3', {}, 'Rates'), ratesEl),
     h('div', { class: 'btn-row' },
       h('button', { class: 'secondary small-btn', onclick: () => {
         const name = prompt('Rename build', b.name);
@@ -2591,7 +2591,7 @@ function helpTab() {
         'When a build’s main stat is at its cap, new points gain less. That’s often when farming starts to beat levelling.'],
       ['Tapping crosshairs', 'Turn it on if you tap while running this build. It starts on for Stage push builds.',
         'What tapping crosshairs changes compares the build with and without it.'],
-      ['The numbers', '± is the 95% range: how far off the simulation could be.',
+      ['Rates', 'Tap the heading to fold them away on that build.', '± is the 95% range: how far off the simulation could be.',
         'Every build runs on the same simulated luck, so differences between builds are real.']],
     ['upgrades', 'Upgrades',
       ['Reading a table', 'Each row is one more level, or one stat point.',

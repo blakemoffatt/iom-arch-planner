@@ -124,7 +124,7 @@ input.step-in { width: 3.4em; height: 40px; padding: 4px; text-align: center; fo
 .pm { white-space: nowrap; }
 .stat-val { min-width: 2.2em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 
-.rates { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 4px; }
+.rates { margin-top: 0; }
 .rate { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 4px 0; font-size: .95rem; }
 .rate > span:first-child { min-width: 0; }
 .rate .num { white-space: nowrap; }
