@@ -12,7 +12,7 @@ import { plan, MIN_GAIN } from '../src/planner.js';
 import { compareBuilds } from '../src/compare.js';
 import { nextTarget, gemPick, targetOf, planContext, planLegs, planToLevel } from '../src/target.js';
 import { craftCost, craftedFrom, craftsFor, idolState, expectedIdols, craftable, IDOLS, goalCost } from '../src/idols.js';
-import { newFollow, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
+import { newFollow, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, snapKey, cutAt, legsLeft, rebase, splice, planOver, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
 import { crosshairRate, useCounts, tapBoost, withTaps } from '../src/crosshairs.js';
 import { upgrade, freshData } from '../app/store.js';
 import { addCrafts, craftSpend, sameNext, openGoals } from '../src/crafts.js';
@@ -621,6 +621,15 @@ await test('Active mode: after a check-in the plan carries on from your numbers'
   return { ok: true, detail: 'next step 200 sec away instead of 12,500' };
 });
 
+await test('Active mode: the last step ends the plan, unless there is time left to use', () => {
+  const f = { steps: [{}, {}], next: 2, horizon: 5000, used: 4998.6, real: false }, bank = { banked_seconds: 9000 };
+  must(planOver(f, bank), 'nothing left');
+  must(!planOver({ ...f, next: 1 }, bank), 'a step still to do');
+  must(!planOver({ ...f, used: 4000 }, bank), 'time left to use');
+  must(planOver({ ...f, used: 4000 }, { banked_seconds: 0 }), 'the bank ran out early');
+  must(!planOver({ ...f, used: 4000, real: true }, { banked_seconds: 0 }), 'no bank: real time is still to come');
+  return true;
+});
 await test('Active mode: upgrades affordable now are bought on the spot, with only cost and level changing', () => {
   const near = (x, y) => Math.abs(x - y) < 1e-6;
   const acc = { banked_seconds: 5000, arch_level: 30, current_exp: 100, holdings: { com: 8, rare: 1, epic: 0 }, upgrade_levels: { 9: 1 } };

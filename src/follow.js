@@ -164,6 +164,12 @@ export function rebase(f, done, now) {
   return { ...out, toGoal: false, horizon: Math.round(f.base.bank), steps: steps.slice(0, keep), end: { t: f.base.bank, level: E.level, exp: E.exp, holdings: E.holdings } };
 }
 
+/** Every step is done and no time is left in the plan, so there's nothing more to check in for.
+ *  (A plan to a level-up can end a second or two after it.) */
+export function planOver(f, account) {
+  return f.next >= f.steps.length && (f.horizon - (f.used || 0) < 3 || (!f.real && !(account.banked_seconds >= 1)));
+}
+
 /** How many of the next steps are upgrades you can buy right now with what you hold, one after another. */
 export function buysNow(f, account) {
   const left = { ...account.holdings };

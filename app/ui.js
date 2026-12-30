@@ -17,7 +17,7 @@ import { nextTarget, targetOf, gemPick, GEM_LEVELS, planContext, planLegs, planT
 import { IDOL_TYPES, shownIdols, idolCount, typeTotal, idolState, craftedFrom, craftCost, typeCost, craftable, goalCost, idolGoals } from '../src/idols.js';
 import { addCrafts, openGoals, wantedIdols, craftSpend, sameNext, CRAFT_GAP } from '../src/crafts.js';
 import { effects } from '../src/effects.js';
-import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
+import { newFollow, snapKey, points, expectedAt, actualPoint, shown, diffs, realTimeGains, sameStep, cutAt, legsLeft, rebase, splice, planOver, buysNow, buyStep, fragsOf, gameFrag, gameBank, settleFrag, settleBank, boosted } from '../src/follow.js';
 import { crosshairRate, useCounts, shareOf, tapBoost, withTaps } from '../src/crosshairs.js';
 import { optimize, evenSplit, optimizeKey } from '../src/optimize.js';
 import { startUpdates, restoredTab } from './update.js';
@@ -1519,8 +1519,15 @@ function startFollowing(r, res) {
   window.scrollTo(0, 0);
 }
 
-function stopFollowing(replan) {
-  change('Stopped following the plan', (d) => { d.follow = null; });
+/** The step just done was the plan's last, with no time left: leaves Active mode in that same change.
+ *  An idol goal that's still open carries on, as the re-check plans the crafts left. */
+function endIfOver(d) {
+  const f = d.follow;
+  if (planOver(f, d.account) && !(craftTypes(f).length && d.account.banked_seconds >= 1 && openGoals(d.account).length)) d.follow = null;
+}
+
+function stopFollowing(replan, label = 'Stopped following the plan') {
+  change(label, (d) => { d.follow = null; });
   followUi.recheck = null;
   if (replan) { const d = D(); runPaths(planKey(d.account, d), d.account, d); }
 }
@@ -1603,6 +1610,7 @@ function followView(d, a) {
 
   const used = f.used || 0;   // step times are shown from the last check-in
   const t0 = Date.parse(f.checked) - used * 1000;   // clock time at the plan's start
+  const over = planOver(f, a);
   const quick = off ? 0 : buysNow(f, a);   // steps to buy on the spot, no check-in
   const rows = f.steps.map((s, i) => {
     const done = i < f.next, now = i === f.next && !off;
@@ -1627,11 +1635,13 @@ function followView(d, a) {
     rows.length ? rows : h('p', { class: 'muted' }, 'Nothing to buy on the way.'),
     h('div', { class: 'step-row end' }, h('div', { class: 'step-t num' }, secs(Math.max(0, f.horizon - used))),
       h('div', { class: 'step-what' }, h('strong', {}, f.toGoal ? 'Idol goal reached (on average)' : f.end.level > f.base.level ? `Level ${f.end.level} reached` : f.real ? 'End of the plan' : 'End of your bank'),
-        bullets([`Level ${f.end.level}`, `${fmt(f.end.exp)} Exp`, ...fragItems(frags, f.end.holdings)], 'fx')), h('span')),
+        bullets([`Level ${f.end.level}`, `${fmt(f.end.exp)} Exp`, ...fragItems(frags, f.end.holdings)], 'fx')),
+      // Steps done, but time left to use: your numbers will change once more.
+      f.next >= n && !over ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Check in & finish') : h('span')),
     h('div', { class: 'row wrap' },
       h('button', { class: 'secondary small-btn', disabled: off, onclick: () => followCheckIn(null) }, 'Check in'),
       f.next < n ? h('button', { class: 'secondary small-btn', disabled: off || !!followUi.running, onclick: () => recheckFollow() }, 'Re-check plan') : null,
-      f.next >= n ? h('button', { class: 'small-btn', disabled: off, onclick: () => followCheckIn('end') }, 'Plan Complete') : null,
+      over ? h('button', { class: 'small-btn', onclick: () => stopFollowing(false, 'Plan complete') }, 'Plan Complete') : null,
       h('button', { class: 'secondary small-btn', onclick: () => stopFollowing(false) }, 'Exit Active mode'))));
   return out;
 }
@@ -1642,7 +1652,9 @@ function followPlaced(i) {
     b.stats[F.steps[i].stat] += 1;
     F.next = i + 1;
     F.snap = snapKey(d.account, b);
+    endIfOver(d);
   });
+  if (!D().follow) toast('Plan complete!');
 }
 
 /** Buys a step you can afford right now: no check-in, as nothing else has changed. */
@@ -1652,7 +1664,9 @@ function followBuy() {
     d.follow = buyStep(d.follow, d.account);
     d.account.updated_at = new Date().toISOString();
     d.follow.snap = snapKey(d.account, followBuild(d));
+    endIfOver(d);
   });
+  if (!D().follow) { toast('Plan complete!'); return; }
   // Re-check once the last of them is bought. One already running was for the numbers before this.
   if (followUi.running) followUi.again = true;
   else if (!buysNow(D().follow, D().account)) recheckFollow();
@@ -1879,11 +1893,14 @@ function followCheckIn(i) {
         F.seg = startSnapshot(x, to); F.segId = null; F.segSteps = []; F.segCraft = {}; F.segTap = null; F.segClock = F.clock;
         F.snap = snapKey(x, to);
       } else F.snap = snapKey(x, bb);
+      if (s) endIfOver(dd);
     });
-    if (counted) toast(`Checked in and saved to the Log`);
+    const over = !D().follow;
+    if (counted || over) toast(`${over ? 'Plan complete! ' : ''}Checked in${counted ? ' and saved to the Log' : ''}`);
     // The goal is met: the same as finishing the plan.
     if (hadGoal && !openGoals(D().account).length) { stopFollowing(true); toast('Idol goal reached! Planning your next target.'); }
-    else if (end) stopFollowing(false);
+    else if (end) stopFollowing(false, 'Plan complete');
+    else if (over) window.scrollTo(0, 0);
     else recheckFollow({ got: got.join(' and '), adopt: offPlan && !got.length ? 'crafted' : false });
   });
 }
@@ -2635,7 +2652,9 @@ function helpTab() {
       ['If your numbers look too high', 'If you tapped crosshairs, enter how many. That usually explains it.',
         'Otherwise the game probably ran in real time, and that check-in is left out of the Log.',
         'Rounding never sets it off: fragments over 100 and banked time over 100,000 are allowed for.'],
-      ['Finishing', 'Plan Complete takes your final numbers and leaves Active mode. Optimize your builds if you levelled up, then plan again.',
+      ['Finishing', 'Doing the last step ends the plan and leaves Active mode.',
+        'If there’s time left after it, Check in & finish takes your final numbers once you’ve used it.',
+        'Optimize your builds if you levelled up, then plan again.',
         'Exit Active mode leaves without a check-in.'],
       ['Without banked time', 'The plan runs in real time. Check-ins fill in the seconds since your last one.']],
     ['log', 'Log',
