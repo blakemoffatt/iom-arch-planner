@@ -476,6 +476,15 @@ function effectsLine(fx, a) {
   return bullets(parts, 'fx');
 }
 
+/** Once a result is dealt with: brings the build's header back if it's off the top, ready to fold. */
+function showHeader(id) {
+  requestAnimationFrame(() => {
+    const el = document.getElementById(`fold-build-${id}`), bar = document.querySelector('header');
+    if (!el) return;
+    const up = el.getBoundingClientRect().top - Math.max(0, bar.getBoundingClientRect().bottom) - 10;
+    if (up < 0) window.scrollBy(0, up);
+  });
+}
 function optimizePanel(a, b) {
   const job = opt.jobs.get(b.id);
   if (!job) return null;
@@ -485,6 +494,7 @@ function optimizePanel(a, b) {
     opt.jobs.delete(b.id);
     if (checked) change(`${b.name}: checked the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true });
     else render();
+    showHeader(b.id);
   } }, 'Close');
   if (job.status === 'queued') {
     const ahead = (opt.current != null ? 1 : 0) + opt.queue.indexOf(b.id);
@@ -528,6 +538,7 @@ function optimizePanel(a, b) {
           const x = d.builds.find((y) => y.id === b.id);
           x.stats = { ...o.best }; x.reoptimize = false; x.made_at_level = d.account.arch_level;
         });
+        showHeader(b.id);
       } }, 'Replace this split'),
       h('button', { class: 'secondary small-btn', disabled: stale, onclick: () => {
         const name = prompt('Name for the new build', `${b.name} (optimized)`);
@@ -537,6 +548,7 @@ function optimizePanel(a, b) {
           const src = d.builds.find((y) => y.id === b.id);
           d.builds.splice(d.builds.indexOf(src) + 1, 0, { ...newBuild(name.trim() || `${b.name} (optimized)`, b.goal, { ...o.best }, d.account), ...(src.tap !== undefined ? { tap: src.tap } : {}) });
         });
+        showHeader(b.id);
       } }, 'Save as new build'),
       close));
 }
@@ -572,14 +584,19 @@ function buildCard(a, b) {
       h('select', { onchange: (e) => change(`${b.name}: priority ${GOALS[e.target.value].label}`,
         (d) => { d.builds.find((x) => x.id === b.id).goal = e.target.value; }, { quiet: true }) },
       goalOptions(a, b.goal))),
+    // Up here so you can optimize, apply or close, and fold the card without scrolling.
+    needsOptimize(a, b) ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up: optimize this build again.'),
+      h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
+    h('button', { class: 'hero-btn', disabled: !canOptimize(a, b) || jobActive(b.id),
+        title: 'Search nearby stat splits for a better one for this priority',
+        onclick: () => queueOptimize([b.id]) }, 'Optimize'),
+    optimizePanel(a, b),
     h('div', { class: 'checks' }, [['noPlan', 'Include in Plan'], ['noUpgrades', 'Show on Upgrades']].map(([k, l]) => h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: !b[k], onchange: (e) => change(`${b.name}: ${l} ${e.target.checked ? 'on' : 'off'}`,
         (d) => { d.builds.find((x) => x.id === b.id)[k] = !e.target.checked; }, { quiet: true }) }), l)),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: taps(b), onchange: (e) => change(`${b.name}: tapping crosshairs ${e.target.checked ? 'on' : 'off'}`,
         (d) => { d.builds.find((x) => x.id === b.id).tap = e.target.checked; }, { quiet: true }) }), 'Tapping crosshairs',
         info('Tapping crosshairs', 'Turn this on if you tap crosshairs while running this build.', 'It changes the build’s rates, the optimizer, Upgrades and the Plan.', 'Your tapping rate is on the Crosshairs tab.'))),
-    needsOptimize(a, b) ? h('div', { class: 'warn small row' }, h('span', {}, 'You’ve levelled up: optimize this build again.'),
-      h('button', { class: 'link small', onclick: () => change(`${b.name}: kept the split`, (d) => { d.builds.find((x) => x.id === b.id).reoptimize = false; }, { quiet: true }) }, 'Dismiss')) : null,
     over.length ? h('p', { class: 'warn small' }, `Over the cap: ${over.map((s) => STAT_LABELS[s] || s).join(', ')}`) : null,
     capNote(a, b, caps),
     h('div', { class: 'stats' }, shown.map((s) => h('div', { class: 'stat' },
@@ -588,10 +605,6 @@ function buildCard(a, b) {
       h('div', { class: 'stat-fx' }, statEffects(a, s, b.stats[s] | 0).map((e) => h('div', {},
         `${e.name} ${effNum(e.per, e.pct)} `, h('span', { class: 'muted' }, `(${effNum(e.total, e.pct)})`))))))),
     ratesEl,
-    optimizePanel(a, b),
-    h('button', { class: 'hero-btn', disabled: !canOptimize(a, b) || jobActive(b.id),
-        title: 'Search nearby stat splits for a better one for this priority',
-        onclick: () => queueOptimize([b.id]) }, 'Optimize'),
     h('div', { class: 'btn-row' },
       h('button', { class: 'secondary small-btn', onclick: () => {
         const name = prompt('Rename build', b.name);
@@ -619,7 +632,7 @@ function foldSub(id, cls, head, ...body) {
 }
 /** A card whose header row folds it: head is the header's contents, the rest is the body. */
 function foldCard(id, cls, head, ...body) {
-  const el = h('details', { class: `card fold-card ${cls}`, open: !folded.has(id) },
+  const el = h('details', { id: `fold-${id}`, class: `card fold-card ${cls}`, open: !folded.has(id) },
     h('summary', { class: 'card-head' }, head), ...body);
   el.addEventListener('toggle', () => {
     if (el.open) folded.delete(id); else folded.add(id);
